@@ -25,6 +25,15 @@ afterEach(() => {
 });
 async function fixture() {
   const f = await queryExecutionFixture();
+  // Exercise Workspace-manager authority without the independent Organization
+  // owner administration entitlement, which Workspace demotion cannot revoke.
+  await runInDurableObject(f.org, (_object, state) => {
+    const aggregate = JSON.parse(
+      state.storage.sql.exec<{ body: string }>("SELECT body FROM aggregate WHERE id=1").one().body,
+    );
+    aggregate.members[f.actor.personId].role = "member";
+    state.storage.sql.exec("UPDATE aggregate SET body=? WHERE id=1", JSON.stringify(aggregate));
+  });
   const github = new FakeGitHub();
   Object.defineProperty(github, "repo", { value: f.repo });
   github.permissions.set("alice", "admin");
