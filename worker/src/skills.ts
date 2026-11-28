@@ -573,6 +573,8 @@ export class Skills {
     caller: Caller,
     name: string,
     files: SkillEntry[],
+    prepare?: () => Promise<{ commit(write: () => void): void }>,
+    observed?: (result: SkillResult<{ skill: SkillSummary; published: boolean }>) => void,
   ): Promise<SkillResult<{ skill: SkillSummary; published: boolean }>> {
     const checked = checkManifest(name, files);
     if (!checked.ok) return { ok: false, status: 400, reason: checked.reason };
@@ -614,66 +616,87 @@ export class Skills {
       else if (credentialFile(file.path)) secrets.push(file.path);
     }
     if (secrets.length > 0) return { ok: false, status: 400, reason: secretsRefusal(name, secrets) };
+    // Pin all mutable publication predicates before hashing/authority awaits.
+    const snapshot = () =>
+      JSON.stringify({
+        latest: this.sql
+          .exec<VersionRow>("SELECT * FROM skill_versions WHERE name = ? ORDER BY version DESC LIMIT 1", name)
+          .toArray()[0],
+        blobs: sorted.map((file) => this.blob(file.digest)),
+      });
+    const before = prepare ? snapshot() : undefined;
     const digest = await manifestDigest(sorted);
-    if (latest !== undefined && latest.digest === digest) {
+    const prepared = prepare ? await prepare() : undefined;
+    const apply = (): SkillResult<{ skill: SkillSummary; published: boolean }> => {
+      if (prepared && snapshot() !== before) return { ok: false, status: 409, reason: "publication_changed" };
+      if (latest !== undefined && latest.digest === digest) {
+        return {
+          ok: true,
+          value: {
+            skill: summary(
+              latest,
+              sorted.map((f) => f.path),
+            ),
+            published: false,
+          },
+        };
+      }
+      const entry = sorted.find((file) => file.path === SKILL_ENTRY) as SkillEntry;
+      const description = skillDescription(textOf(this.bytesOf(entry.digest, entry.size)) ?? undefined) ?? null;
+      const row: VersionRow = {
+        name,
+        version: (latest?.version ?? 0) + 1,
+        person: caller.person,
+        agent: caller.agent ?? null,
+        published_at: new Date().toISOString(),
+        digest,
+        size: checked.size,
+        description,
+      };
+      this.storage.transactionSync(() => {
+        this.sql.exec(
+          `INSERT INTO skill_versions (name, version, person, agent, published_at, digest, size, description)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          row.name,
+          row.version,
+          row.person,
+          row.agent,
+          row.published_at,
+          row.digest,
+          row.size,
+          row.description,
+        );
+        for (const file of sorted) {
+          this.sql.exec(
+            "INSERT INTO skill_entries (name, version, path, digest, size, encoding) VALUES (?, ?, ?, ?, ?, ?)",
+            row.name,
+            row.version,
+            file.path,
+            file.digest,
+            file.size,
+            file.encoding,
+          );
+        }
+      });
       return {
         ok: true,
         value: {
           skill: summary(
-            latest,
+            row,
             sorted.map((f) => f.path),
           ),
-          published: false,
+          published: true,
         },
       };
-    }
-    const entry = sorted.find((file) => file.path === SKILL_ENTRY) as SkillEntry;
-    const description = skillDescription(textOf(this.bytesOf(entry.digest, entry.size)) ?? undefined) ?? null;
-    const row: VersionRow = {
-      name,
-      version: (latest?.version ?? 0) + 1,
-      person: caller.person,
-      agent: caller.agent ?? null,
-      published_at: new Date().toISOString(),
-      digest,
-      size: checked.size,
-      description,
     };
-    this.storage.transactionSync(() => {
-      this.sql.exec(
-        `INSERT INTO skill_versions (name, version, person, agent, published_at, digest, size, description)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        row.name,
-        row.version,
-        row.person,
-        row.agent,
-        row.published_at,
-        row.digest,
-        row.size,
-        row.description,
-      );
-      for (const file of sorted) {
-        this.sql.exec(
-          "INSERT INTO skill_entries (name, version, path, digest, size, encoding) VALUES (?, ?, ?, ?, ?, ?)",
-          row.name,
-          row.version,
-          file.path,
-          file.digest,
-          file.size,
-          file.encoding,
-        );
-      }
+    if (!prepared) return apply();
+    let result: SkillResult<{ skill: SkillSummary; published: boolean }> | undefined;
+    prepared.commit(() => {
+      result = apply();
+      observed?.(result);
     });
-    return {
-      ok: true,
-      value: {
-        skill: summary(
-          row,
-          sorted.map((f) => f.path),
-        ),
-        published: true,
-      },
-    };
+    if (!result) throw new Error("skill_commit_missing");
+    return result;
   }
 }
 

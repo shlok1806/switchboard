@@ -1,4 +1,13 @@
-import { ARTIFACT_CSP, BRIEF_PAGE_PATTERN, checkArtifact, cleanBriefWrite, toBase64 } from "../../shared/src/index";
+import {
+  ARTIFACT_CSP,
+  BRIEF_PAGE_PATTERN,
+  checkArtifact,
+  cleanBriefWrite,
+  fromBase64,
+  SKILL_TRANSFER_BYTES,
+  sha256Hex,
+  toBase64,
+} from "../../shared/src/index";
 import { managedBriefConstituent, managedConnectorConstituents } from "./managed-connectors";
 import { managedGitHubRead } from "./managed-github";
 import { managedHistoryQuery, managedStoredEvent, managedStoredWindow } from "./managed-history";
@@ -103,6 +112,7 @@ import {
   cleanApproval,
   cleanDeny,
   cleanHistoryPage,
+  cleanLangfuseConnect,
   cleanNote,
   cleanTerminalText,
   cleanTranscriptPage,
@@ -156,7 +166,7 @@ import { type CodeChange, type GitHub, gitHubFor, readerFor, type WebhookChange 
 import { HOOK_CAPTURE_SCHEMA, HookCapture } from "./hook-capture";
 import { type ControlResult, DEFAULT_SPAWN_WAIT_MS, Hosts, type SpawnResult } from "./hosts";
 import { readJson } from "./http";
-import { LangfuseProject, type StoredLangfuse } from "./langfuse";
+import { LangfuseProject, openKeys, projectOf, type StoredLangfuse, sealSecretKey } from "./langfuse";
 import { LIBRARIAN_SCHEMA, librarianFeed, moveLibrarianCursor } from "./librarian";
 import { ManagedUpdateBudgets } from "./managed-budgets";
 import {
@@ -166,13 +176,20 @@ import {
   managedOperationRoute,
   managedQueryAuthorization,
 } from "./managed-channel";
+import type { LangfuseCommand } from "./managed-langfuse";
 import { safeAgent } from "./managed-projection";
 import { type GrantResult, McpGrants } from "./mcp/grants";
 import { MEMORY_SCHEMA, Memory, type MemoryReadResult, type NoteResult } from "./memory";
 import { memoryQuery } from "./memory-api";
 import type { ChannelAuthorization } from "./organization";
 import { workspaceParent } from "./policy";
-import { authorityRequest, LocalMutationPermits, type MutationPermit, resourceKey } from "./policy-permits";
+import {
+  AuthorityUnavailable,
+  authorityRequest,
+  LocalMutationPermits,
+  type MutationPermit,
+  resourceKey,
+} from "./policy-permits";
 import { ProxyCapture } from "./proxy-capture";
 import { jevFor } from "./relay/jev";
 import { interruptIntervalMs, interruptThreshold, RELAY_SCHEMA, Relay, relaySettings } from "./relay/relay";
@@ -1127,6 +1144,7 @@ export class Channel extends DurableObject<Env> {
           return association?.active === 1 && association.executionId === check.targetExecutionId;
         });
       const enforcement = managedEnforcement({ current, authorize: (check) => org.authorizeChannelRead(check) });
+      if (route.operation.startsWith("langfuse.")) return await this.#managedLangfuse(request, input, current);
       if (route.mode === "write") return await this.#managedWrite(request, path, input, current);
       const queryId = managedQueryId(route.operation);
       if (queryId) {
@@ -1706,6 +1724,194 @@ export class Channel extends DurableObject<Env> {
     }
   }
 
+  /** DD-2: explicit owner-driven migration; the journal stores identifiers, never credentials.
+   * Organization retains the prepared credential as the recovery journal if the caller
+   * disappears after local deletion. Repeating PUT {migrate:true} resumes each phase. */
+  async #managedLangfuse(request: Request, input: ChannelAuthorization, current: () => boolean): Promise<Response> {
+    if ("token" in input.actor || input.actor.kind !== "person") throw new ManagedReadFailure(404);
+    const credential = request.headers.get("Authorization")?.slice(7).trim() ?? readCookie(request, SESSION_COOKIE);
+    const encodedCredential = credential?.split(".")[1];
+    if (!encodedCredential) throw new ManagedReadFailure(404);
+    const credentialExpiry = JSON.parse(atob(encodedCredential.replace(/-/g, "+").replace(/_/g, "/"))).exp;
+    if (typeof credentialExpiry !== "number" || !Number.isFinite(credentialExpiry)) throw new ManagedReadFailure(404);
+    const personId = input.actor.personId;
+    input = { ...input, credentialExpiresAt: credentialExpiry * 1000 };
+    const org = this.env.ORGANIZATION.getByName(input.resource.organizationId);
+    const login = await authorityRequest(() => this.nativeLogin(request));
+    if (!login || !current()) throw new ManagedReadFailure(404);
+    const authorize = async (check: ChannelAuthorization, command: LangfuseCommand = { kind: "read" }) => {
+      const actor = await authorityRequest(() => readNativeActor(request, new URL(request.url), this.env));
+      if (
+        !actor ||
+        "token" in input.actor ||
+        actor.personId !== input.actor.personId ||
+        actor.githubId !== input.actor.githubId ||
+        !current()
+      )
+        throw new ManagedReadFailure(404);
+      return authorityRequest(async () => await org.managedLangfuse({ ...check, actor }, login, command));
+    };
+    const readInput = { ...input, resource: { ...input.resource, operation: "langfuse.read" } };
+    const enforcement = managedEnforcement({ current, authorize: (check) => authorize(check) });
+    const admission = await enforcement.check(readInput);
+    if (!admission.ok || !current()) throw new ManagedReadFailure(404);
+    if (request.method === "GET")
+      return enforcement.read(readInput, async () => {
+        const result = await authorize(readInput);
+        if (!result.ok || !current()) throw new ManagedReadFailure(404);
+        return { ...result.value, canManage: true, migrationRequired: this.langfuse.get() !== null };
+      });
+    const body = request.method === "PUT" ? await readJson(request) : {};
+    if (!current()) throw new ManagedReadFailure(404);
+    const workspace = input.resource.id;
+    const sql = this.ctx.storage.sql;
+    // Managed-only lazy singleton. Expired local identifiers can be recovered from
+    // Organization's prepared journal; expiring them never deletes either credential.
+    sql.exec(`CREATE TABLE IF NOT EXISTS managed_langfuse_migration (
+      slot INTEGER PRIMARY KEY CHECK(slot=1), workspace TEXT NOT NULL,
+      generation INTEGER NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL)`);
+    sql.exec("DELETE FROM managed_langfuse_migration WHERE expires<=?", Date.now());
+    const journal = () =>
+      sql
+        .exec<{ workspace: string; generation: number; id: string }>(
+          "SELECT workspace,generation,id FROM managed_langfuse_migration WHERE slot=1",
+        )
+        .toArray()[0];
+    const localCommit = async (write: () => void) => {
+      const actor = await authorityRequest(() => readNativeActor(request, new URL(request.url), this.env));
+      if (
+        !actor ||
+        "token" in input.actor ||
+        actor.personId !== input.actor.personId ||
+        actor.githubId !== input.actor.githubId ||
+        !current()
+      )
+        throw new ManagedReadFailure(404);
+      const secretToken = request.headers.get("Authorization")?.slice(7).trim() ?? readCookie(request, SESSION_COOKIE);
+      const encoded = secretToken?.split(".")[1];
+      if (!encoded) throw new ManagedReadFailure(404);
+      const expiry = JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/"))).exp;
+      if (typeof expiry !== "number" || !Number.isFinite(expiry)) throw new ManagedReadFailure(404);
+      await enforcement.prepare(
+        {
+          actor,
+          action: input.action,
+          resource: input.resource,
+          requestId: input.requestId,
+          generation: input.generation,
+        },
+        async () => await org.issueMutationPermit({ ...input, actor, credentialExpiresAt: expiry * 1000 }, login),
+        (permit) => {
+          const permits = new LocalMutationPermits(sql);
+          permits.observeRevision(workspace, permit.policyRevision);
+          permits.install(permit);
+          this.ctx.storage.transactionSync(() => {
+            if (
+              !current() ||
+              !permits.consume(permit.id, {
+                actor,
+                action: input.action,
+                resource: input.resource,
+                requestId: input.requestId,
+                generation: input.generation,
+                policyRevision: permit.policyRevision,
+              })
+            )
+              throw new ManagedReadFailure(404);
+            write();
+            appendManagedOutcome(sql, "managed_outcome_outbox", permit.id, {
+              requestId: input.requestId,
+              actor: permit.actor,
+              action: permit.action,
+              resource: permit.resource,
+              policyRevision: permit.policyRevision,
+              outcome: "committed",
+              at: Date.now(),
+            });
+          });
+          this.#queueManagedOutcomes();
+          this.ctx.waitUntil(this.alarms.arm());
+        },
+      );
+    };
+    if (body.migrate === true && request.method === "PUT") {
+      const legacy = this.langfuse.get();
+      const snapshot = JSON.stringify(legacy);
+      const previous = journal();
+      if (previous && (previous.workspace !== workspace || previous.generation !== input.generation))
+        throw new ManagedReadFailure(404);
+      const id = previous?.id ?? admission.value.migrationId ?? crypto.randomUUID();
+      if (!legacy && !previous && !admission.value.migrationId) return managedError(409, "migration_not_pending");
+      // Validate that the old sealed row still opens before authorizing its removal.
+      if (legacy) {
+        const secret = sessionSecret(this.env, devMode(this.env, new URL(request.url)));
+        if (!secret || !(await openKeys(secret, input.resource.channel ?? "", legacy)))
+          return managedError(409, "migration_key_unavailable");
+      }
+      await localCommit(() => {
+        if (JSON.stringify(this.langfuse.get()) !== snapshot || (journal() && journal()?.id !== id))
+          throw new ManagedReadFailure(404);
+        sql.exec(
+          "INSERT OR REPLACE INTO managed_langfuse_migration VALUES(1,?,?,?,?)",
+          workspace,
+          input.generation,
+          id,
+          Date.now() + 86400000,
+        );
+      });
+      if (legacy) {
+        const prepared = await authorize(input, { kind: "migrate.prepare", id, stored: legacy });
+        if (!prepared.ok || !current()) throw new ManagedReadFailure(404);
+        // A second prepare is an exact read-back verification, without returning keys.
+        const verified = await authorize(input, { kind: "migrate.prepare", id, stored: legacy });
+        if (!verified.ok || verified.policyRevision !== prepared.policyRevision || !current())
+          throw new ManagedReadFailure(404);
+        await localCommit(() => {
+          if (journal()?.id !== id || JSON.stringify(this.langfuse.get()) !== snapshot)
+            throw new ManagedReadFailure(404);
+          this.langfuse.remove();
+        });
+      }
+      const activated = await authorize(input, { kind: "migrate.activate", id });
+      if (!activated.ok || !current()) throw new ManagedReadFailure(404);
+      await localCommit(() => {
+        if (this.langfuse.get() !== null || journal()?.id !== id) throw new ManagedReadFailure(404);
+        sql.exec("DELETE FROM managed_langfuse_migration WHERE slot=1");
+      });
+    } else {
+      if (this.langfuse.get() || journal() || admission.value.migrationId)
+        return managedError(409, "explicit_migration_required");
+      let command: LangfuseCommand = { kind: "delete" };
+      if (request.method === "PUT") {
+        const checked = cleanLangfuseConnect(body);
+        if (!checked.ok) return managedError(400, "invalid_langfuse_settings");
+        const project = await projectOf(checked.connect);
+        if (!project.ok) return managedError(422, "langfuse_connection_refused");
+        const secret = sessionSecret(this.env, devMode(this.env, new URL(request.url)));
+        if (!secret) return managedError(503, "integration_unavailable");
+        command = {
+          kind: "put",
+          stored: {
+            host: checked.connect.host,
+            publicKey: checked.connect.publicKey,
+            secretSealed: await sealSecretKey(secret, input.resource.channel ?? "", checked.connect.secretKey),
+            project: project.project,
+            connectedBy: personId,
+            connectedAt: new Date().toISOString(),
+          },
+        };
+      }
+      // OTX: credential write and redacted audit commit together in Organization.
+      const result = await authorize(input, command);
+      if (!result.ok || !current()) throw new ManagedReadFailure(404);
+    }
+    return enforcement.read(readInput, async () => {
+      const result = await authorize(readInput);
+      if (!result.ok || !current()) throw new ManagedReadFailure(404);
+      return { ...result.value, canManage: true, migrationRequired: this.langfuse.get() !== null };
+    });
+  }
+
   /** Exact, request-local permits; never an ambient authorization flag. */
   async #managedWrite(
     request: Request,
@@ -2035,6 +2241,84 @@ export class Channel extends DurableObject<Env> {
       if (!result) return managedError(404, "resource_denied");
       return result.ok
         ? Response.json(result, { status: 201, headers: { "Cache-Control": "no-store" } })
+        : managedError(result.status, "resource_denied");
+    }
+    if (["skill-files.upload", "skill.publish"].includes(input.resource.operation ?? "")) {
+      const admitted = await authorityRequest(async () => await org.issueMutationPermit(input));
+      if (!admitted.ok || !current()) throw new ManagedReadFailure(404);
+      const guardedPrepare = async () => {
+        const prepared = await prepare();
+        return {
+          commit: (write: () => void) =>
+            prepared.commit(() => {
+              if (caller.agent && this.agents.find(caller.agent)?.librarian) throw new ManagedReadFailure(404);
+              write();
+            }),
+        };
+      };
+      if (input.resource.operation === "skill-files.upload") {
+        if (!Array.isArray(body.chunks) || body.chunks.length === 0) return managedError(400, "invalid_skill_chunks");
+        const decoded: UploadedChunk[] = [];
+        let transferred = 0;
+        for (const chunk of body.chunks) {
+          if (typeof chunk?.data !== "string") return managedError(400, "invalid_skill_chunks");
+          transferred += chunk.data.length;
+          if (transferred > Math.ceil(SKILL_TRANSFER_BYTES / 3) * 4) return managedError(413, "skill_transfer_limit");
+          const data = fromBase64(chunk.data);
+          if (!data) return managedError(400, "invalid_skill_chunks");
+          decoded.push({ digest: chunk.digest, size: chunk.size, index: chunk.index, data });
+        }
+        const preparedBytes = await this.skills.prepareUpload(decoded);
+        if (!preparedBytes.ok) return managedError(preparedBytes.status, "invalid_skill_chunks");
+        // Bind the final one-use receipt to this exact batch of bytes, not merely
+        // to the upload endpoint. No credential material enters this fingerprint.
+        const batch = await sha256Hex(
+          new TextEncoder().encode(
+            JSON.stringify(
+              decoded.map((chunk) => ({
+                digest: chunk.digest,
+                size: chunk.size,
+                index: chunk.index,
+                data: toBase64(chunk.data),
+              })),
+            ),
+          ),
+        );
+        input = { ...input, resource: { ...input.resource, targetId: `skill-files/${batch}` } };
+        const prepared = await guardedPrepare();
+        let result: SkillResult<{ complete: string[] }> | undefined;
+        prepared.commit(() => {
+          result = preparedBytes.value.commit();
+          if (!result.ok) outcome = "local_restriction_denied";
+        });
+        if (!result) throw new ManagedReadFailure(404);
+        return result.ok
+          ? Response.json(result.value, { headers: { "Cache-Control": "no-store" } })
+          : managedError(result.status, "resource_denied");
+      }
+      if (!Array.isArray(body.files)) return managedError(400, "invalid_skill_manifest");
+      const result = await this.skills.publish(
+        caller,
+        (input.resource.targetId ?? "").slice("skills/".length),
+        body.files as SkillEntry[],
+        guardedPrepare,
+        (value) => {
+          if (!value.ok) outcome = "local_restriction_denied";
+        },
+      );
+      // Publication metadata is content: reauthorize its release independently.
+      const released = await enforcement.check({ ...input, action: "channel.update.read" });
+      if (!released.ok || !current()) throw new ManagedReadFailure(404);
+      if (!result.ok && result.missing)
+        return Response.json(
+          { ok: false, reason: "missing_skill_files", missing: result.missing },
+          { status: result.status, headers: { "Cache-Control": "no-store" } },
+        );
+      return result.ok
+        ? Response.json(result.value, {
+            status: result.value.published ? 201 : 200,
+            headers: { "Cache-Control": "no-store" },
+          })
         : managedError(result.status, "resource_denied");
     }
     if (input.resource.operation === "artifact.publish") {
@@ -2475,17 +2759,25 @@ export class Channel extends DurableObject<Env> {
     if (this.managedClosed()) throw new Error("managed_actor_required");
   }
 
-  async bindingOwner(repo: string, person: PersonName, githubId: string): Promise<boolean> {
+  async bindingOwner(repo: string, person: PersonName, githubId: string, failUnavailable = false): Promise<boolean> {
     this.access.setRepo(repo);
     const result = await this.isOwner(person, false);
-    if (!result.ok || !result.owner) return false;
+    if (!result.ok) {
+      if (failUnavailable) throw new AuthorityUnavailable();
+      return false;
+    }
+    if (!result.owner) return false;
     // Bind the fresh permission proof to the numeric native identity, including after login recycling.
     const reader = readerFor(this.env, repo);
-    if (!reader) return false;
+    if (!reader) {
+      if (failUnavailable) throw new AuthorityUnavailable();
+      return false;
+    }
     try {
       const response = await reader.call(`/repos/${repo}/collaborators/${encodeURIComponent(person)}/permission`);
       if (!response.ok) {
         await response.body?.cancel();
+        if (failUnavailable && ![401, 403, 404].includes(response.status)) throw new AuthorityUnavailable();
         return false;
       }
       const proof = (await response.json()) as { user?: { id?: number }; permission?: string; role_name?: string };
@@ -2495,6 +2787,7 @@ export class Channel extends DurableObject<Env> {
         (proof.permission === "admin" || proof.role_name === "admin")
       );
     } catch {
+      if (failUnavailable) throw new AuthorityUnavailable();
       return false;
     }
   }

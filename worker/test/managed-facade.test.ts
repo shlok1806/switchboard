@@ -8,6 +8,11 @@ describe("managed facade migration", () => {
   it("covers every registered descriptor with a concrete admitted route", () => {
     const examples: [string, string][] = [
       ["POST", "/api/skill-files/read"],
+      ["POST", "/api/skill-files"],
+      ["POST", "/api/skills/guide"],
+      ["GET", "/api/settings/langfuse"],
+      ["PUT", "/api/settings/langfuse"],
+      ["DELETE", "/api/settings/langfuse"],
       ["GET", "/api/memory"],
       ["GET", "/api/skills"],
       ["GET", "/api/skills/example"],
@@ -80,8 +85,12 @@ describe("managed facade migration", () => {
       targetId: "persons",
       operation: "persons.read",
     });
-    for (const path of ["/api/accounts", "/api/stream", "/api/settings/langfuse"])
-      expect(managedReadRoute("GET", path)).toBeNull();
+    for (const path of ["/api/accounts", "/api/stream"]) expect(managedReadRoute("GET", path)).toBeNull();
+    expect(managedReadRoute("GET", "/api/settings/langfuse")).toEqual({
+      action: "workspace.manage",
+      targetId: "langfuse",
+      operation: "langfuse.read",
+    });
     expect(managedWriteRoute("POST", "/api/agents")?.action).toBe("agent.execution.start");
     expect(Object.hasOwn(MANAGED_OPERATIONS, "constructor")).toBe(false);
   });

@@ -1978,3 +1978,79 @@ Final `git diff --check`: passed, exit 0. Only the three files listed above chan
 - Validation (Node 22): worker `npm run typecheck` passed (exit 0); worker `npm run lint` passed (exit 0, 253 files); worker `npx vitest run` attempted and failed at config startup (exit 1, EROFS writing worker/node_modules/.vite-temp). ZERO runtime tests executed; manager runtime gate and independent fourth cross-review remain required. `git diff --check` passed (exit 0).
 - Incompatible existing expectations / D5: none. No edits to worker/test/managed-registration.test.ts or any other existing test; R16 pin unchanged.
 - Deviations, escalations, pending DD items: none within XFIX3. Remaining implementation work: none; runtime/review gates are external to this sandbox.
+
+## B3a
+
+### Completion and production changes
+
+B3a implementation is complete for manager runtime/review gates. Scope is H26, H34/H35, C15/C19 configuration handling, and M04 costs **source preparation**. B3b Host HTTP/control and B4 external connector/stream transport stay closed; the ADD-TO-B3 Host finding remains B3b. DD-2's explicit migration decision supersedes the earlier inventory review disconnect recommendation (`m1/p3/reviews/P3_INVENTORY_REVIEW.md:120`). No new owner decision is needed.
+
+- `worker/src/managed-channel.ts:16`, `:137`, `:169`, `:217`: declarative WM Langfuse read/write/delete and UW skill upload/publication descriptors. Channel selects them only inside existing managed dispatch (`worker/src/channel.ts:1147`); no legacy handler changes. `decide` remains the decision point through Organization's existing channelDecision (`worker/src/organization.ts:1157`). No new vocabulary, binding, dependency or configuration.
+- `worker/src/channel.ts:2246`: skill writes use the existing shared facade, admission before preparation, `Skills.prepareUpload` (`worker/src/skills.ts:407`), then a fresh exact permit after hashing. Upload receipts bind a fingerprint of the exact decoded batch (`worker/src/channel.ts:2275`); no credential bytes enter that fingerprint. Local commit rereads librarian limits, consumes once and records the existing bounded outcome. Publication metadata requires independent current UR, and the manifest → missing-file list → upload → publish protocol is retained (`worker/src/channel.ts:2306`). Publisher ownership remains the existing synchronous check (`worker/src/skills.ts:585`).
+- `worker/src/skills.ts:572`, `:620`, `:694`: optional managed preparation/commit hooks around publication. Capture latest-version and blob facts before hashing, reacquire authority afterward, then compare those facts inside the synchronous commit. A changed owner/version/blob yields 409 without publishing. Legacy calls supply no hook: no added await, SQL read or JSON serialization executes on that path; existing validation, hashing, ownership and write algorithm remain.
+- `worker/src/managed-langfuse.ts:20`, `:26`, `:35`, `:42`: lazy Organization credential table keyed by `(workspace, channel)`, with one active or prepared credential per pair. Only metadata/receipt identifiers leave this store. `worker/src/organization.ts:1454` (`managedLangfuse`) requires central WM plus fresh numeric GitHub repo-admin proof, redecides synchronously after that await, and writes credential plus redacted audit in OTX. Agent credentials never gain WM/configuration through this protocol. Native ownership is not inferred from a caller-supplied login.
+- `worker/src/channel.ts:1730` (`#managedLangfuse`): private shared-facade adapter verifies native identity/session deadline before each authority request and rechecks binding after awaits. GET/replacement/deletion use redacted Organization metadata. PUT validates the upstream project before committing into Organization; no new credentials are persisted in Channel. Existing actor-free linked credential RPCs stay closed (`worker/src/channel.ts:4670`, see C15 inventory); unlinked credential RPCs retain their legacy path.
+- `worker/src/channel.ts:1770`, `:1780`, `:1838`: DD-2 explicit PUT `{migrate:true}` protocol: initialize an identifier-only journal under a permit; verify legacy ciphertext opens; prepare the Organization copy; repeat prepare as an exact read-back verification; acquire fresh WM/repo-admin permit; reread exact local snapshot and synchronously consume/delete the legacy row; activate the prepared Organization row; permit-clean the journal. Prepared copies cannot supply costs. A failed copy/verify preserves the legacy row; a failed/lost activation response is resumable. There is no distributed atomicity claim.
+- D4: local migration metadata has a hard singleton CHECK and a 24-hour expiry, pruned on write (`worker/src/channel.ts:1770`). The journal contains only Workspace/generation/UUID/expiry. Successful cleanup deletes it (`worker/src/channel.ts:1879`). If its identifier expires after local deletion, the Organization's one prepared credential row retains the recovery identifier and ciphertext; an explicit authorized retry resumes from that receipt (`worker/src/managed-langfuse.ts:35`). This recovery copy is Organization credential storage, not an unbounded Channel outbox. Existing local receipts and outcomes retain their bounds (`worker/src/policy-permits.ts:78`; `worker/src/managed-retention.ts:6`).
+- `worker/src/organization.ts:2062`: configuration journal/source-deletion permits additionally refresh numeric repo-admin proof inside the authority before issuing the ordinary <=2s exact WM permit. Workspace manager permission alone cannot delete a legacy source. `worker/src/channel.ts:2762` (`bindingOwner`) adds an opt-in strict unavailable mode for managed configuration; existing binding callers keep the default behavior. Fresh GitHub failure has no positive-cache/outage grace and becomes bounded 503 through authorityRequest. Missing/recycled numeric identity denies.
+- `worker/src/organization.ts:1527` (`managedLangfuseCosts`): real internal computed-costs source using central UR admission, bounded fresh policy calls before key use and after metric reads, matching policy revision and exact configuration snapshot on release. Keys open and metrics execute inside Organization; only the computed ToolResult leaves it, with reflected key strings redacted. Actor-free/foreign binding requests deny. External managed MCP remains closed in `worker/src/channel.ts:4717`; B4 will wire actor-aware transport, not the legacy key-returning closure.
+- Inventory: H26/H34/H35 implemented; O16 added; C15 remains DENIED for bare RPCs, C19 remains an additional fact only, M04 remains PARTIAL with costs preparation complete (`m1/p3/P3_ROUTE_INVENTORY.md:92`, `:100`, `:101`, `:162`, `:166`, `:195`, `:253`). No H30, Host, CLI adapter, claim or GitHub-sync algorithm changed. START stays manager-only (`worker/src/principals.ts:27`).
+
+### New tests (all runtime NOT RUN)
+
+`worker/test/managed-skill-writes.test.ts` and `worker/test/managed-settings.test.ts` exercise actual managed HTTP handlers or the actual Organization costs RPC. They reuse `queryExecutionFixture` (`worker/test/managed-query-cases.ts:24`) and the full nonmember, foreign Organization/Workspace, revoked, expired, wrong generation and insufficient authority matrix (`worker/test/managed-query-cases.ts:2`; `worker/test/managed-b2a-cases.ts:18`). Settings WM is intentionally not delegated to Agents: active Agent denial is tested as well as revoked/expired Agent denial. Costs is shared UR, so a viewer is valid; its negative matrix includes insufficient **scope**, not a fabricated viewer denial. Additional cases cover numeric owner mismatch, fresh-owner loss, fail-closed timeout, interrupted migration at every phase, expired local journal recovery, permit expiry/replay, revocation around preparation/release, concurrent publication ownership change, missing-file protocol and synchronous unlinked dispatch. Exact it() titles follow:
+
+- `worker/test/managed-skill-writes.test.ts:40`: `admits upload and publication with exact policy targets, consumes commit permits and preserves idempotence`.
+- `worker/test/managed-skill-writes.test.ts:67`: `denies ${kind} for ${denial} before skill bytes or version side effects`.
+- `worker/test/managed-skill-writes.test.ts:81`: `denies librarian ${kind} at the synchronous commit`.
+- `worker/test/managed-skill-writes.test.ts:94`: `fences ${kind} on ${fault} after preparation without committing`.
+- `worker/test/managed-skill-writes.test.ts:156`: `retains publisher ownership without changing versions on refusal`.
+- `worker/test/managed-skill-writes.test.ts:169`: `releases no publication metadata after result-time authority denial`.
+- `worker/test/managed-skill-writes.test.ts:205`: `preserves synchronous unlinked upload and publication dispatch without authority or extra storage`.
+- `worker/test/managed-skill-writes.test.ts:213`: `rejects publication ownership changes during the permit await with no version write`.
+- `worker/test/managed-skill-writes.test.ts:229`: `rejects replayed ${kind} receipts for a new request without a second skill mutation`.
+- `worker/test/managed-settings.test.ts:115`: `opens GET PUT DELETE through WM plus fresh numeric repo-admin proof and keeps credentials only in Organization`.
+- `worker/test/managed-settings.test.ts:145`: `denies ${method} settings for ${denial} before integration reads or writes`.
+- `worker/test/managed-settings.test.ts:169`: `denies ${method} settings for ${denial} despite Workspace membership`.
+- `worker/test/managed-settings.test.ts:181`: `requires explicit migration, verifies the copy, deletes the Channel row and activates only Organization storage`.
+- `worker/test/managed-settings.test.ts:197`: `recovers explicit migration after ${failure} failure without destroying the legacy configuration`.
+- `worker/test/managed-settings.test.ts:247`: `fails closed on authority timeout and releases no settings`.
+- `worker/test/managed-settings.test.ts:268`: `returns 503 without cached owner grace when the fresh repo authority is unavailable`.
+- `worker/test/managed-settings.test.ts:277`: `denies a PUT after revocation during project verification and preserves stored credentials`.
+- `worker/test/managed-settings.test.ts:292`: `withholds GET metadata when authority disappears during result release`.
+- `worker/test/managed-settings.test.ts:319`: `requires repo-owner authority again before deleting a verified migration source`.
+- `worker/test/managed-settings.test.ts:353`: `fences migration journal and source deletion on ${fault} at the local permit boundary`.
+- `worker/test/managed-settings.test.ts:400`: `preserves synchronous unlinked Langfuse credential RPC dispatch without managed initialization`.
+- `worker/test/managed-settings.test.ts:428`: `computes costs inside Organization and never returns keys or sealed credential rows`.
+- `worker/test/managed-settings.test.ts:441`: `denies the actual costs RPC for ${denial} before credential use or metric bytes`.
+- `worker/test/managed-settings.test.ts:460`: `rechecks authority after metric reads and releases no costs after revocation`.
+- `worker/test/managed-settings.test.ts:474`: `denies actor-free settings and costs RPCs`.
+- `worker/test/managed-settings.test.ts:480`: `bounds costs authority waits and releases no metrics on timeout`.
+- `worker/test/managed-settings.test.ts:495`: `refuses costs for a foreign repository even with an otherwise valid execution`.
+
+### D5 expectation changes / Incompatible existing expectations
+
+No baseline-0bfb31f test file was modified by this task (read-only baseline-tree/intersection check returned `[]`). `worker/test/managed-registration.test.ts` is untouched. Only these Package-3-added opened-family deferrals changed; no assertion was removed to pass a test:
+
+| File:line | Old → new | Reason |
+| --- | --- | --- |
+| `worker/test/managed-skill-preparation.test.ts:130`, `:131`, `:136` | upload/publication matcher null → exact UW descriptor; title states admitted facade | H26 deliberately opens, new real-handler matrix covers both operations |
+| `worker/test/managed-route-inventory.test.ts:147`, `:148` | POST skills/guide and skill-files null → channel.update.write | H26 registered write actions |
+| `worker/test/managed-route-inventory.test.ts:169`, `:170`, `:171` | Langfuse GET/PUT/DELETE null → workspace.manage | H34/H35 registered WM actions plus fresh owner predicate |
+| `worker/test/managed-route-inventory.test.ts:243`, `:263`, `:297` | linked valid upload/publication 404 resource_denied → 400 invalid_skill_chunks / invalid_skill_manifest | Admitted malformed payloads reach validation; pending/unknown states unchanged |
+| `worker/test/managed-route-inventory.test.ts:251`, `:253`, `:268` | linked valid settings GET 404 resource_denied → 503 authority_unavailable | Route now admitted, fixture has no GitHub owner authority; no outage grace. Pending/unknown bindings still 404 |
+| `worker/test/managed-facade.test.ts:11` | descriptor enumeration gains the five newly opened examples, keeping exact all-registry equality | Registry exhaustiveness remains strict |
+| `worker/test/managed-facade.test.ts:88`, `:89` | settings GET null in deferred loop → separate exact WM descriptor assertion | H34 deliberately opened; accounts/stream null assertions retained |
+
+All other denial assertions, still-deferred route families and unlinked assertions stay unchanged. Existing incompatible-expectation changes: **none**.
+
+### Commands and actual results
+
+- Node 22 used via the prescribed PATH. `cd worker && npm run typecheck`: final run **passed, exit 0**. Intermediate compile errors (SQL row typing, actor narrowing and test import names) were corrected; no runtime inference from compilation.
+- `cd worker && npm run lint`: final run **passed, exit 0**, 256 files checked. Biome formatted only task-owned changed files; no tool/config/package semantics changed.
+- `git diff --check`: **passed, exit 0**. Read-only baseline test preservation guard: **zero baseline test files modified by this task**.
+- Vitest/npm test/full worker/CLI suites: **not run**, explicitly prohibited for this sandbox by coordinator batch mechanics; manager runs runtime gates. No runtime pass is claimed. No deploy, network research, git write/commit, dependency installation or credential-file read.
+
+### Deviations / Escalations / Remaining
+
+No new design decision or escalation. DD-2 is implemented as explicitly selected by the owner. The specialized credential/migration protocol uses the shared facade and central policy authority; its credential OTX and journal P are intentionally separate, as required by the approved credential protocol. No pending DD-1/DD-2 item **within B3a**. Remaining implementation within B3a: none. Remaining verification: manager runtime suites and independent security review. B3b Host operations and B4 guarded frames/connector admission remain their planned later sub-batches, with no admission opened here.

@@ -13,6 +13,8 @@ export interface ManagedReadRoute {
 function matchReadRoute(method: string, path: string): ManagedReadRoute | null {
   if (method === "POST" && path === "/api/skill-files/read")
     return { action: "channel.update.read", targetId: "skill-files", operation: "skill-files.read" };
+  if (method === "GET" && path === "/api/settings/langfuse")
+    return { action: "workspace.manage", targetId: "langfuse", operation: "langfuse.read" };
   if (method !== "GET") return null;
   if (path === "/api/librarian")
     return { action: "channel.history.read", targetId: "librarian", operation: "librarian.read" };
@@ -132,6 +134,12 @@ export async function managedRead<T>(options: {
 
 /** Only implemented mutations are admitted; an unrecognized router path remains denied. */
 function matchWriteRoute(method: string, path: string): ManagedReadRoute | null {
+  if (["PUT", "DELETE"].includes(method) && path === "/api/settings/langfuse")
+    return {
+      action: "workspace.manage",
+      targetId: "langfuse",
+      operation: method === "PUT" ? "langfuse.write" : "langfuse.delete",
+    };
   if (method === "PUT" && path === "/api/librarian")
     return { action: "channel.update.write", targetId: "librarian", operation: "librarian.cursor" };
   if (method === "DELETE" || method === "PUT") {
@@ -157,6 +165,11 @@ function matchWriteRoute(method: string, path: string): ManagedReadRoute | null 
       : null;
   }
   if (method !== "POST") return null;
+  if (path === "/api/skill-files")
+    return { action: "channel.update.write", targetId: "skill-files", operation: "skill-files.upload" };
+  const skill = managedReadRoute("GET", path);
+  if (skill?.operation === "content.read" && skill.targetId.startsWith("skills/"))
+    return { ...skill, action: "channel.update.write", operation: "skill.publish" };
   if (path === "/api/agents")
     return { action: "agent.execution.start", targetId: "agents", operation: "agent.register" };
   const agentMatch = /^\/api\/agents\/([^/]+)\/(heartbeat|end|proxy-mode|nickname|model|approval\/deny|approval)$/.exec(
@@ -201,6 +214,11 @@ function matchWriteRoute(method: string, path: string): ManagedReadRoute | null 
 
 /** Admission metadata for implemented operations only. Unknown operations stay closed. */
 export const MANAGED_OPERATIONS = {
+  "langfuse.read": { action: "workspace.manage", mode: "read" },
+  "langfuse.write": { action: "workspace.manage", mode: "write" },
+  "langfuse.delete": { action: "workspace.manage", mode: "write" },
+  "skill-files.upload": { action: "channel.update.write", mode: "write" },
+  "skill.publish": { action: "channel.update.write", mode: "write" },
   "presence.join": { action: "workspace.read", mode: "write" },
   "telemetry.append": { action: "channel.update.write", mode: "write" },
   "task.create": { action: "task.update", mode: "write" },

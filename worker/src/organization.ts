@@ -22,7 +22,7 @@ import type {
   VerifiedExecution,
   WorkspaceMembership,
 } from "../../shared/src/m1";
-import { channelRepo } from "./auth";
+import { channelRepo, sessionSecret } from "./auth";
 import {
   credentialExpiry,
   equalDigest,
@@ -32,8 +32,11 @@ import {
   secretDigest,
   validConstraints,
 } from "./executions";
+import { connection, openKeys } from "./langfuse";
+import { type LangfuseCommand, type ManagedLangfuseMetadata, OrganizationLangfuse } from "./managed-langfuse";
 import { managedOutcome, OUTCOME_BATCH_SIZE, outcomeAuditId } from "./managed-outcomes";
 import { MANAGED_RECORD_CAP } from "./managed-retention";
+import { costsTool } from "./mcp/costs";
 import {
   decide,
   type OwnerConsent,
@@ -1446,6 +1449,144 @@ export class Organization extends DurableObject<Env> {
     return result;
   }
 
+  /** Managed configuration RPC: only a freshly verified native repo-admin + WM may use it.
+   * No credential row ever leaves this DO, even via internal RPC results. */
+  async managedLangfuse(
+    input: ChannelAuthorization,
+    login: string,
+    command: LangfuseCommand,
+  ): Promise<NativeResult<ManagedLangfuseMetadata>> {
+    const denied = { ok: false, status: 403, reason: "resource_denied", policyRevision: 0 } as const;
+    if (
+      !command ||
+      !["read", "put", "delete", "migrate.prepare", "migrate.activate"].includes(command.kind) ||
+      ((command.kind === "put" || command.kind === "migrate.prepare") && !("stored" in command)) ||
+      ((command.kind === "migrate.prepare" || command.kind === "migrate.activate") && !("id" in command)) ||
+      !input?.actor ||
+      "token" in input.actor ||
+      input.actor.kind !== "person" ||
+      input.action !== "workspace.manage" ||
+      input.resource?.targetId !== "langfuse" ||
+      input.resource.operation !==
+        (command.kind === "read" ? "langfuse.read" : command.kind === "delete" ? "langfuse.delete" : "langfuse.write")
+    )
+      return denied;
+    const initial = this.channelDecision(input);
+    if (!initial.ok) return initial;
+    const owner = await authorityRequest(
+      async () =>
+        await this.env.CHANNEL.getByName(input.resource.channel ?? "").bindingOwner(
+          input.resource.channel ?? "",
+          login,
+          input.actor && "githubId" in input.actor ? input.actor.githubId : "",
+          true,
+        ),
+    );
+    if (!owner) return denied;
+    return this.ctx.storage.transactionSync(() => {
+      const admitted = this.channelDecision(input);
+      if (!admitted.ok) return admitted;
+      // Credential inputs originate only in the trusted Channel adapter. Validate shape
+      // before storage, and never include their values in denial or audit payloads.
+      if ("stored" in command) {
+        const value = command.stored;
+        if (
+          !value ||
+          !text(value.host, 500) ||
+          !text(value.publicKey, 500) ||
+          !text(value.secretSealed, 16000) ||
+          !text(value.project?.id, 500) ||
+          !text(value.project?.name, 500) ||
+          !text(value.connectedBy, 200) ||
+          !text(value.connectedAt, 100)
+        )
+          return denied;
+      }
+      if ("id" in command && !text(command.id, 100)) return denied;
+      const store = new OrganizationLangfuse(this.ctx.storage.sql);
+      if (!store.apply(input.resource.id, input.resource.channel ?? "", command)) return { ...denied, status: 409 };
+      this.audit(
+        admitted.value.actor,
+        input.action,
+        input.resource,
+        true,
+        `langfuse_${command.kind}`,
+        admitted.policyRevision,
+        input.requestId,
+      );
+      return {
+        ok: true,
+        value: store.metadata(input.resource.id, input.resource.channel ?? ""),
+        policyRevision: admitted.policyRevision,
+      };
+    });
+  }
+
+  /** B3 credential-backed costs preparation; B4 supplies the external connector actor.
+   * Keys are opened and used here, never passed to Channel or connector closures. */
+  async managedLangfuseCosts(input: ChannelAuthorization, args: Record<string, unknown>, origin: string) {
+    const denied = { ok: false, status: 403, reason: "resource_denied", policyRevision: 0 } as const;
+    if (
+      !input?.actor ||
+      input.action !== "channel.update.read" ||
+      input.resource?.targetId !== "langfuse" ||
+      input.resource.operation !== "langfuse.costs"
+    )
+      return denied;
+    try {
+      const admitted = await authorityRequest(async () => await this.authorizeChannelRead(input));
+      if (!admitted.ok) return admitted;
+      const store = new OrganizationLangfuse(this.ctx.storage.sql);
+      const row = store.get(input.resource.id, input.resource.channel ?? "");
+      if (row?.phase === "prepared") return denied;
+      const stored = row ? JSON.parse(row.body) : null;
+      const secret = sessionSecret(this.env, false);
+      const keys = stored && secret ? await openKeys(secret, input.resource.channel ?? "", stored) : null;
+      const beforeUse = await authorityRequest(async () => await this.authorizeChannelRead(input));
+      if (
+        !beforeUse.ok ||
+        beforeUse.policyRevision !== admitted.policyRevision ||
+        store.get(input.resource.id, input.resource.channel ?? "")?.body !== row?.body ||
+        beforeUse.value.deadline <= Date.now()
+      )
+        return denied;
+      const unavailable = async (): Promise<never> => {
+        throw new Error("managed_costs_only");
+      };
+      const result = await costsTool.run(
+        {
+          repo: input.resource.channel ?? "",
+          origin,
+          now: Date.now(),
+          github: null,
+          channel: { askChannel: unavailable, askBrief: unavailable },
+          langfuse: async () => (stored ? { connection: connection(stored), keys } : null),
+        },
+        args,
+      );
+      const released = await authorityRequest(async () => await this.authorizeChannelRead(input));
+      const latest = store.get(input.resource.id, input.resource.channel ?? "");
+      if (
+        !released.ok ||
+        released.policyRevision !== admitted.policyRevision ||
+        latest?.phase === "prepared" ||
+        latest?.body !== row?.body ||
+        released.value.deadline <= Date.now()
+      )
+        return denied;
+      // External diagnostics can reflect request credentials; never export those bytes.
+      const safe = {
+        ...result,
+        text: keys
+          ? result.text.split(keys.secretKey).join("[redacted]").split(keys.publicKey).join("[redacted]")
+          : result.text,
+      };
+      return { ok: true as const, value: safe, policyRevision: released.policyRevision };
+    } catch {
+      return { ok: false as const, status: 503, reason: "authority_unavailable", policyRevision: 0 };
+    }
+  }
+
   /** Native roster only: legacy login rows cannot establish Person identity. */
   async readChannelPersons(input: ChannelAuthorization): Promise<NativeResult<{ persons: { personId: string }[] }>> {
     if (
@@ -1918,7 +2059,21 @@ export class Organization extends DurableObject<Env> {
   }
 
   /** Internal authority RPC; HTTP adapters must resolve the Person, never accept body actors. */
-  async issueMutationPermit(input: ChannelAuthorization): Promise<NativeResult<MutationPermit>> {
+  async issueMutationPermit(
+    input: ChannelAuthorization,
+    repoAdminLogin?: string,
+  ): Promise<NativeResult<MutationPermit>> {
+    // Configuration journal/deletion permits retain the additional fresh GitHub
+    // predicate in the authority, rather than treating WM as repo ownership.
+    if (input.resource?.operation?.startsWith("langfuse.")) {
+      if (!repoAdminLogin) return { ok: false, status: 403, reason: "resource_denied", policyRevision: 0 };
+      const admin = await this.managedLangfuse(
+        { ...input, resource: { ...input.resource, operation: "langfuse.read" } },
+        repoAdminLogin,
+        { kind: "read" },
+      );
+      if (!admin.ok) return admin;
+    }
     const verified = "token" in input.actor ? await this.verifyExecution(input.actor.token) : undefined;
     return this.ctx.storage.transactionSync(() => {
       const result = this.channelDecision(input, verified);

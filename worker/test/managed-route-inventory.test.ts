@@ -144,8 +144,8 @@ describe("managed RPC bypass closure", () => {
       skills: [
         ["GET", "/api/skills", "channel.update.read"],
         ["GET", "/api/skills/guide", "channel.update.read"],
-        ["POST", "/api/skills/guide", null],
-        ["POST", "/api/skill-files", null],
+        ["POST", "/api/skills/guide", "channel.update.write"],
+        ["POST", "/api/skill-files", "channel.update.write"],
         ["POST", "/api/skill-files/read", "channel.update.read"],
       ],
       brief: [
@@ -166,9 +166,9 @@ describe("managed RPC bypass closure", () => {
         ["GET", "/api/github", "task.read"],
       ],
       settings: [
-        ["GET", "/api/settings/langfuse", null],
-        ["PUT", "/api/settings/langfuse", null],
-        ["DELETE", "/api/settings/langfuse", null],
+        ["GET", "/api/settings/langfuse", "workspace.manage"],
+        ["PUT", "/api/settings/langfuse", "workspace.manage"],
+        ["DELETE", "/api/settings/langfuse", "workspace.manage"],
       ],
     };
     const fixed: Example[] = [
@@ -240,57 +240,68 @@ describe("managed RPC bypass closure", () => {
         const librarian =
           binding.state === "linked" && binding.version === 1 && method === "GET" && path === "/api/librarian";
         const memory = binding.state === "linked" && binding.version === 1 && path === "/api/memory";
-        const skillFiles = binding.state === "linked" && binding.version === 1 && path === "/api/skill-files/read";
+        const skillFiles =
+          binding.state === "linked" &&
+          binding.version === 1 &&
+          ["/api/skill-files/read", "/api/skill-files", "/api/skills/guide"].includes(path);
         const brief = binding.state === "linked" && binding.version === 1 && path === "/api/brief/guide";
         const taskCreate =
           binding.state === "linked" && binding.version === 1 && method === "POST" && path === "/api/tasks";
         const artifact = binding.state === "linked" && binding.version === 1 && path === "/api/artifacts/guide";
+        const settings = binding.state === "linked" && binding.version === 1 && path === "/api/settings/langfuse";
         expect(response.status, `${binding.state}/${binding.version}: ${method} ${path}`).toBe(
-          persons || history || librarian
-            ? 200
-            : memory
-              ? method === "GET"
-                ? 200
-                : 403
-              : brief
-                ? 403
-                : skillFiles || artifact || taskCreate
-                  ? 400
-                  : 404,
+          settings
+            ? 503
+            : persons || history || librarian
+              ? 200
+              : memory
+                ? method === "GET"
+                  ? 200
+                  : 403
+                : brief
+                  ? 403
+                  : skillFiles || artifact || taskCreate
+                    ? 400
+                    : 404,
         );
         expect(await response.json()).toEqual(
-          persons
-            ? {
-                persons: [f.actor.personId, f.recipient.personId]
-                  .sort((a, b) => a.localeCompare(b))
-                  .map((personId) => ({ personId })),
-              }
-            : history
-              ? { events: [], cursor: 0 }
-              : librarian
-                ? {
-                    cursor: null,
-                    through: 0,
-                    more: false,
-                    changes: [],
-                    quiet: [],
-                    quietStarted: [],
-                    quietEnded: [],
-                    brief: { pages: 0, writesToday: 0, perDay: 40, librarianToday: 0, librarianPerDay: 30 },
-                  }
-                : memory
-                  ? method === "GET"
-                    ? { notes: [] }
-                    : { ok: false, reason: "memory_requires_agent" }
-                  : brief
-                    ? { ok: false, reason: "brief_requires_agent" }
-                    : artifact
-                      ? { ok: false, reason: "invalid_artifact" }
-                      : skillFiles
-                        ? { ok: false, reason: "invalid_skill_chunks" }
-                        : taskCreate
-                          ? { ok: false, reason: "invalid_task" }
-                          : { ok: false, reason: "resource_denied" },
+          settings
+            ? { ok: false, reason: "authority_unavailable" }
+            : persons
+              ? {
+                  persons: [f.actor.personId, f.recipient.personId]
+                    .sort((a, b) => a.localeCompare(b))
+                    .map((personId) => ({ personId })),
+                }
+              : history
+                ? { events: [], cursor: 0 }
+                : librarian
+                  ? {
+                      cursor: null,
+                      through: 0,
+                      more: false,
+                      changes: [],
+                      quiet: [],
+                      quietStarted: [],
+                      quietEnded: [],
+                      brief: { pages: 0, writesToday: 0, perDay: 40, librarianToday: 0, librarianPerDay: 30 },
+                    }
+                  : memory
+                    ? method === "GET"
+                      ? { notes: [] }
+                      : { ok: false, reason: "memory_requires_agent" }
+                    : brief
+                      ? { ok: false, reason: "brief_requires_agent" }
+                      : artifact
+                        ? { ok: false, reason: "invalid_artifact" }
+                        : skillFiles
+                          ? {
+                              ok: false,
+                              reason: path === "/api/skills/guide" ? "invalid_skill_manifest" : "invalid_skill_chunks",
+                            }
+                          : taskCreate
+                            ? { ok: false, reason: "invalid_task" }
+                            : { ok: false, reason: "resource_denied" },
         );
       }
     }

@@ -127,8 +127,16 @@ describe("managed skill upload preparation", () => {
     });
   });
 
-  it("keeps upload and publication routes denied until facade and D5 coverage exist", () => {
-    expect(managedWriteRoute("POST", "/api/skill-files")).toBeNull();
-    expect(managedWriteRoute("POST", "/api/skills/guide")).toBeNull();
+  it("maps upload and publication through the shared write facade", () => {
+    expect(managedWriteRoute("POST", "/api/skill-files")).toEqual({
+      action: "channel.update.write",
+      targetId: "skill-files",
+      operation: "skill-files.upload",
+    });
+    expect(managedWriteRoute("POST", "/api/skills/guide")).toEqual({
+      action: "channel.update.write",
+      targetId: "skills/guide",
+      operation: "skill.publish",
+    });
   });
 });
