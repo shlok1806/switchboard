@@ -132,3 +132,68 @@ describe("Host enrollment storage (not handler admission or applied proof)", () 
     });
   });
 });
+
+describe("XFIX2 enrollment migration and independent attachments", () => {
+  it("migrates the single-Host key, preserves proof, and permits another verified execution only for the immutable owner", async () => {
+    await runInDurableObject(env.ORGANIZATION.getByName("enrollment-key-migration"), (_org, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(`CREATE TABLE host_enrollments (
+        organizationId TEXT NOT NULL, workspaceId TEXT NOT NULL, hostId TEXT NOT NULL,
+        ownerPersonId TEXT NOT NULL, intentId TEXT NOT NULL, executionId TEXT NOT NULL,
+        createdAt INTEGER NOT NULL, revokedAt INTEGER,
+        PRIMARY KEY(organizationId,workspaceId,hostId))`);
+      state.storage.sql.exec(
+        "INSERT INTO host_enrollments VALUES(?,?,?,?,?,?,?,NULL)",
+        "org",
+        "workspace",
+        "host",
+        "owner",
+        "intent",
+        "execution",
+        now,
+      );
+      const enrollments = new RegistrationEnrollments(state.storage.sql);
+      expect(enrollments.get("org", "workspace", "host", "execution")?.intentId).toBe("intent");
+      const payload = { ...fixture(now), intentId: "intent-two", executionId: "execution-two" };
+      const row = enrollments.complete({ payload, state: "completed", updatedAt: now }, now);
+      expect(row?.executionId).toBe("execution-two");
+      enrollments.revokeExecution("execution", now + 1);
+      expect(enrollments.get("org", "workspace", "host", "execution-two")?.revokedAt).toBeNull();
+      expect(() =>
+        enrollments.complete(
+          {
+            payload: {
+              ...payload,
+              intentId: "foreign-intent",
+              executionId: "foreign",
+              ownerPersonId: "foreign-owner",
+              actorPersonId: "foreign-owner",
+            },
+            state: "completed",
+            updatedAt: now,
+          },
+          now,
+        ),
+      ).toThrow(AuthorityUnavailable);
+      enrollments.revokeExecution("execution-two", now + 2);
+      enrollments.prune(now + 86_400_003);
+      expect(state.storage.sql.exec("SELECT * FROM host_enrollments").toArray()).toHaveLength(0);
+      expect(() =>
+        enrollments.complete(
+          {
+            payload: {
+              ...payload,
+              intentId: "takeover",
+              executionId: "takeover",
+              ownerPersonId: "foreign-owner",
+              actorPersonId: "foreign-owner",
+            },
+            state: "completed",
+            updatedAt: now,
+          },
+          now + 86_400_004,
+        ),
+      ).toThrow(AuthorityUnavailable);
+    });
+  });
+});

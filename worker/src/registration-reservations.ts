@@ -259,9 +259,18 @@ export class RegistrationReservations {
       now,
       now,
     );
+    const hasEnrollments =
+      this.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='host_enrollments'").toArray().length >
+      0;
     this.sql.exec(
       `DELETE FROM registration_reservations
-      WHERE state IN ('cancelled','expired','completed','applied-failed') AND updated_at<=?`,
+      WHERE state IN ('cancelled','expired','completed','applied-failed') AND updated_at<=?
+      ${
+        hasEnrollments
+          ? `AND NOT EXISTS (SELECT 1 FROM host_enrollments e
+        WHERE e.intentId=json_extract(registration_reservations.payload,'$.intentId') AND e.revokedAt IS NULL)`
+          : ""
+      }`,
       now - MANAGED_OUTCOME_TTL_MS,
     );
   }

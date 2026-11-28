@@ -1,5 +1,6 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RegistrationReservations } from "../src/registration-reservations";
 import { nativeIdentity } from "./m1-helpers";
 import { b2Request, denyB2 } from "./managed-b2a-cases";
 import { queryDenials } from "./managed-query-cases";
@@ -83,12 +84,51 @@ describe("verified Host consent and real approval control handlers", () => {
         .spyOn(object as unknown as { interruptTo(...args: unknown[]): boolean }, "interruptTo")
         .mockReturnValue(true);
       try {
-        expect((await f.deny()).status).toBe(200);
+        await runInDurableObject(env.CHANNEL.getByName(f.repo), (_channel, state) => {
+          state.storage.sql.exec(
+            "UPDATE agents SET context=?,account=?,usage=? WHERE id=?",
+            '{"private":"CONTEXT_MARKER"}',
+            "ACCOUNT_MARKER",
+            '{"private":"USAGE_MARKER"}',
+            f.targetId,
+          );
+        });
+        const response = await f.deny();
+        expect(response.status).toBe(200);
+        const answer = (await response.json()) as { ok: boolean; agent: Record<string, unknown> };
+        expect(answer.ok).toBe(true);
+        expect(Object.keys(answer.agent).sort()).toEqual(
+          ["id", "principalId", "executionId", "ownerPersonId", "cli", "presence", "startedAt", "lastSeenAt"].sort(),
+        );
+        expect(JSON.stringify(answer)).not.toContain("MARKER");
         expect(dispatch).toHaveBeenCalledTimes(1);
       } finally {
         dispatch.mockRestore();
       }
     });
+  });
+
+  it("allows enrolled consent and control after active provenance survives pruning, then denies explicit revocation", async () => {
+    const f = await fixture();
+    await runInDurableObject(env.ORGANIZATION.getByName(f.organizationId), (_object, state) => {
+      new RegistrationReservations(state.storage.sql).prune(Date.now() + 86_400_001);
+    });
+    expect((await f.consent()).ok).toBe(true);
+    await runInDurableObject(env.CHANNEL.getByName(f.repo), async (object) => {
+      const dispatch = vi
+        .spyOn(object as unknown as { interruptTo(...args: unknown[]): boolean }, "interruptTo")
+        .mockReturnValue(true);
+      try {
+        expect((await f.deny()).status).toBe(200);
+      } finally {
+        dispatch.mockRestore();
+      }
+    });
+    expect(await env.ORGANIZATION.getByName(f.organizationId).endRegisteredExecution(f.executionId, f.targetId)).toBe(
+      true,
+    );
+    expect((await f.consent()).ok).toBe(false);
+    expect((await f.deny()).status).toBe(404);
   });
 
   for (const fault of [

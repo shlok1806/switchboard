@@ -1,4 +1,4 @@
-import { reset } from "cloudflare:test";
+import { reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AgentId } from "../../shared/src/index";
 import { nativeIdentity } from "./m1-helpers";
@@ -8,6 +8,23 @@ import { queryExecutionFixture } from "./managed-query-cases";
 import { verifiedRegistrationFixture } from "./managed-verified-registration";
 
 beforeEach(reset);
+
+async function expectProjectedRoster(
+  response: Response,
+  f: Awaited<ReturnType<typeof queryExecutionFixture>>,
+  expected: Record<string, unknown>,
+) {
+  const body = (await response.json()) as { ok: boolean; agent: Record<string, unknown> };
+  expect(body.ok).toBe(true);
+  expect(Object.keys(body.agent).sort()).toEqual(
+    ["id", "principalId", "executionId", "ownerPersonId", "cli", "presence", "startedAt", "lastSeenAt"].sort(),
+  );
+  expect(body.agent).toMatchObject({ id: f.targetId, principalId: f.principalId, executionId: f.executionId });
+  await runInDurableObject(f.channel, (object) => {
+    const agents = (object as unknown as { agents: { find(id: string): unknown } }).agents;
+    expect(agents.find(f.targetId)).toMatchObject(expected);
+  });
+}
 
 describe("managed agent controls", () => {
   it("enforces own-execution heartbeat presence and rejects foreign actors or invalid values", async () => {
@@ -140,7 +157,7 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(ownerProxy.status).toBe(200);
-    expect(await ownerProxy.json()).toMatchObject({ ok: true, agent: { proxyMode: "raw" } });
+    await expectProjectedRoster(ownerProxy, f, { proxyMode: "raw" });
 
     // --- Nickname ---
     // Negative: execution caller cannot set nickname
@@ -175,7 +192,7 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(ownerNick.status).toBe(200);
-    expect(await ownerNick.json()).toMatchObject({ ok: true, agent: { nickname: "scout" } });
+    await expectProjectedRoster(ownerNick, f, { nickname: "scout" });
   });
 
   it("admits model updates from own execution or owner person and rejects foreign callers", async () => {
@@ -208,7 +225,7 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(execRes.status).toBe(200);
-    expect(await execRes.json()).toMatchObject({ ok: true, agent: { model: "gpt-4o", effort: "high" } });
+    await expectProjectedRoster(execRes, f, { model: "gpt-4o", effort: "high" });
 
     // Positive: owner person
     const ownerRes = await f.channel.managedRequest(
@@ -216,7 +233,7 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(ownerRes.status).toBe(200);
-    expect(await ownerRes.json()).toMatchObject({ ok: true, agent: { model: "claude-3-7-sonnet", effort: "low" } });
+    await expectProjectedRoster(ownerRes, f, { model: "claude-3-7-sonnet", effort: "low" });
   });
 
   it("manages approvals and requires terminal_control consent for cross-owner deny", async () => {
@@ -236,10 +253,7 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(setApproval.status).toBe(200);
-    expect(await setApproval.json()).toMatchObject({
-      ok: true,
-      agent: { approval: expect.objectContaining({ id: "app-1", tool: "bash" }) },
-    });
+    await expectProjectedRoster(setApproval, f, { approval: expect.objectContaining({ id: "app-1", tool: "bash" }) });
 
     const { runInDurableObject } = await import("cloudflare:test");
     await runInDurableObject(f.channel, (object) => {
@@ -277,9 +291,8 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(ownerDeny.status).toBe(200);
-    expect(await ownerDeny.json()).toMatchObject({
-      ok: true,
-      agent: { approval: expect.objectContaining({ id: "app-1", deniedBy: "alice" }) },
+    await expectProjectedRoster(ownerDeny, f, {
+      approval: expect.objectContaining({ id: "app-1", deniedBy: "alice" }),
     });
   });
 
@@ -328,7 +341,7 @@ describe("managed agent controls", () => {
       f.repo,
     );
     expect(grantRole.status).toBe(200);
-    expect(await grantRole.json()).toMatchObject({ ok: true, agent: { role: "lead" } });
+    await expectProjectedRoster(grantRole, f, { role: "lead" });
 
     // Positive: workspace manager revokes role via DELETE
     const revokeRole = await f.channel.managedRequest(

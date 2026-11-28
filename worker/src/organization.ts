@@ -1084,10 +1084,11 @@ export class Organization extends DurableObject<Env> {
       return undefined;
     const row = this.ctx.storage.sql
       .exec<HostEnrollment>(
-        "SELECT * FROM host_enrollments WHERE organizationId=? AND workspaceId=? AND hostId=? AND revokedAt IS NULL",
+        "SELECT * FROM host_enrollments WHERE organizationId=? AND workspaceId=? AND hostId=? AND executionId=? AND revokedAt IS NULL",
         state.organization.id,
         workspaceId,
         hostId,
+        executionId,
       )
       .toArray()[0];
     if (!row || row.executionId !== executionId) return undefined;
@@ -1261,6 +1262,7 @@ export class Organization extends DurableObject<Env> {
         ).length === 0
       )
         return deny("target_enrollment_required");
+      deadline = Math.min(deadline, grant.expiresAt);
       targetIdentity = { principalId: target.principalId, executionId: target.id, ownerPersonId: target.ownerPersonId };
     }
     const isControlEffect =
@@ -1631,7 +1633,7 @@ export class Organization extends DurableObject<Env> {
   }
 
   /** Fresh central decision plus lifecycle narrowing. Never a positive authorization cache. */
-  private registrationCurrent(reservation: RegistrationReservation): boolean {
+  private registrationCurrent(reservation: RegistrationReservation): number | false {
     const state = this.load();
     if (!state || state.organization.policyRevision < reservation.policyRevision) return false;
     const actor: PersonActor = {
@@ -1650,49 +1652,47 @@ export class Organization extends DurableObject<Env> {
       operation: `agent.register.apply:${reservation.intentId}`,
     };
     if (!this.channelLinked(state, resource, reservation.generation)) return false;
+    let deadline = reservation.expiresAt;
     const context = { ...this.context(state, actor, reservation.workspaceId, false, true), managedPolicy: true };
-    if (
-      ["agent.execution.start", "agent.handoff.cross_owner"].some(
-        (action) => decide(actor, action, resource, context).decision !== "allow",
-      )
-    )
-      return false;
+    for (const action of ["agent.execution.start", "agent.handoff.cross_owner"]) {
+      if (decide(actor, action, resource, context).decision !== "allow") return false;
+    }
     const request = JSON.parse(reservation.request) as { continues?: string };
     if (request.continues) {
       const target = this.consentTarget(reservation.workspaceId, request.continues, reservation.channelId);
-      if (
-        !target ||
-        !this.channelDecision({
-          actor,
-          action: "agent.handoff.cross_owner",
-          generation: reservation.generation,
-          requestId: reservation.requestId,
-          targetExecutionId: target.id,
-          resource: {
-            ...resource,
-            targetId: request.continues,
-            ownerPersonId: target.ownerPersonId,
-            operation: "agent.handoff",
-          },
-        }).ok
-      )
-        return false;
+      if (!target) return false;
+      const predecessor = this.channelDecision({
+        actor,
+        action: "agent.handoff.cross_owner",
+        generation: reservation.generation,
+        requestId: reservation.requestId,
+        targetExecutionId: target.id,
+        resource: {
+          ...resource,
+          targetId: request.continues,
+          ownerPersonId: target.ownerPersonId,
+          operation: "agent.handoff",
+        },
+      });
+      if (!predecessor.ok) return false;
+      deadline = Math.min(deadline, predecessor.value.deadline);
     }
     const principal = this.identityRow<AgentPrincipal>("principals", reservation.principalId);
     const grant = this.grantFor(reservation.principalId, reservation.workspaceId);
-    return Boolean(
-      principal &&
-        grant &&
-        managesPrincipal(state, actor.personId, principal) &&
-        effectiveActions(
-          state,
-          principal,
-          grant,
-          this.identityCeiling(state.organization.id),
-          this.identityCeiling(reservation.workspaceId),
-          Date.now(),
-        ).length,
-    );
+    if (grant) deadline = Math.min(deadline, grant.expiresAt);
+    return principal &&
+      grant &&
+      managesPrincipal(state, actor.personId, principal) &&
+      effectiveActions(
+        state,
+        principal,
+        grant,
+        this.identityCeiling(state.organization.id),
+        this.identityCeiling(reservation.workspaceId),
+        Date.now(),
+      ).length
+      ? deadline
+      : false;
   }
 
   private async registrationProof(
@@ -1748,7 +1748,8 @@ export class Organization extends DurableObject<Env> {
           };
         const activated = reservations.activate(ack);
         const p = activated.payload;
-        if (!this.registrationCurrent(p)) throw new Error("registration_denied");
+        const authorityDeadline = this.registrationCurrent(p);
+        if (!authorityDeadline) throw new Error("registration_denied");
         const request = JSON.parse(p.request) as { cli: string; sessionId: string };
         const execution: AgentExecution = {
           id: p.executionId,
@@ -1805,7 +1806,7 @@ export class Organization extends DurableObject<Env> {
           generation: p.generation,
           policyRevision: this.load()?.organization.policyRevision ?? 0,
           issuedAt: now,
-          expiresAt: Math.min(now + 2000, p.expiresAt),
+          expiresAt: Math.min(now + 2000, p.expiresAt, authorityDeadline),
         };
         this.ctx.storage.sql.exec(
           "INSERT INTO mutation_permits VALUES(?,?,?,?)",

@@ -2141,6 +2141,41 @@ export class Channel extends DurableObject<Env> {
       this.access.setRepo(input.resource.channel);
       return this.registerManagedAgent(request, parsed.value, intent);
     }
+    // All managed roster outcomes cross this allowlist and release boundary.
+    const releaseRoster = async (
+      result: RosterResult,
+      endedIdentity?: Pick<SafeAgent, "principalId" | "executionId" | "ownerPersonId">,
+    ): Promise<Response> => {
+      if (!result.ok) return managedError(result.status, "resource_denied");
+      const association = this.managedAssociation(result.agent.id);
+      const read = endedIdentity
+        ? undefined
+        : await enforcement.check({
+            ...input,
+            action: "agent.view",
+            targetExecutionId: association?.executionId,
+          });
+      const identity = endedIdentity ?? (read?.ok ? read.value.target : undefined);
+      if (
+        !identity ||
+        (!endedIdentity && (association?.active !== 1 || identity.executionId !== association.executionId))
+      )
+        return managedError(404, "resource_denied");
+      // End intentionally terminates target enrollment. Its admitted identity is
+      // immutable; current actor authority and binding must still hold at release.
+      const released = await enforcement.check(input);
+      if (!released.ok || !current())
+        return managedError(!released.ok && released.status === 503 ? 503 : 404, "resource_denied");
+      if (Date.now() >= released.value.deadline || (read?.ok && Date.now() >= read.value.deadline))
+        return managedError(404, "resource_denied");
+      const latest = this.managedAssociation(result.agent.id);
+      if (latest?.executionId !== identity.executionId || latest.active !== (endedIdentity ? 0 : 1))
+        return managedError(404, "resource_denied");
+      return Response.json(
+        { ok: true, agent: safeAgent(result.agent, identity) },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    };
     if (input.resource.operation === "agent.heartbeat") {
       if (verified.kind !== "execution") return managedError(404, "resource_denied");
       const agentId = input.resource.targetId as AgentId;
@@ -2162,12 +2197,9 @@ export class Channel extends DurableObject<Env> {
         if (!agent) throw new ManagedReadFailure(404);
         heartbeatResult = { ok: true, agent };
       });
-      await this.env.ORGANIZATION.getByName(input.resource.organizationId).touchRegisteredExecution(
-        assoc.executionId,
-        agentId,
-      );
+      await authorityRequest(() => org.touchRegisteredExecution(assoc.executionId, agentId));
       if (!heartbeatResult?.ok) return managedError(400, "resource_denied");
-      return Response.json(heartbeatResult, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(heartbeatResult);
     }
     if (input.resource.operation === "agent.end") {
       const agentId = input.resource.targetId as AgentId;
@@ -2176,8 +2208,12 @@ export class Channel extends DurableObject<Env> {
         return managedError(404, "resource_denied");
       const isOwnExecution = verified.kind === "execution" && assoc.executionId === verified.executionId;
       const isOwnerPerson =
-        verified.kind === "person" && (await org.registeredExecutionOwnedBy(assoc.executionId, verified.personId));
+        verified.kind === "person" &&
+        (await authorityRequest(() => org.registeredExecutionOwnedBy(assoc.executionId, verified.personId)));
       if (!isOwnExecution && !isOwnerPerson) return managedError(404, "resource_denied");
+      const endRead = await enforcement.check({ ...input, action: "agent.view", targetExecutionId: assoc.executionId });
+      if (!endRead.ok || !endRead.value.target) return managedError(404, "resource_denied");
+      const endIdentity = endRead.value.target;
       const prepared = await prepare();
       let endResult: RosterResult | undefined;
       prepared.commit(() => {
@@ -2196,16 +2232,16 @@ export class Channel extends DurableObject<Env> {
         if (!agent) throw new ManagedReadFailure(404);
         endResult = { ok: true, agent };
       });
-      await this.endManagedAssociation(agentId);
+      if (!(await this.endManagedAssociation(agentId))) return managedError(503, "authority_unavailable");
       if (!endResult?.ok) return managedError(400, "resource_denied");
-      return Response.json(endResult, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(endResult, endIdentity);
     }
     if (input.resource.operation === "agent.proxy-mode") {
       if (verified.kind !== "person") return managedError(404, "resource_denied");
       const agentId = input.resource.targetId as AgentId;
       const assoc = this.managedAssociation(agentId);
       if (assoc?.active !== 1) return managedError(404, "resource_denied");
-      const owned = await org.registeredExecutionOwnedBy(assoc.executionId, verified.personId);
+      const owned = await authorityRequest(() => org.registeredExecutionOwnedBy(assoc.executionId, verified.personId));
       if (!owned) return managedError(404, "resource_denied");
       if (!isProxyMode(body.mode)) return managedError(400, "invalid_proxy_mode");
       const prepared = await prepare();
@@ -2219,14 +2255,14 @@ export class Channel extends DurableObject<Env> {
         if (!result.ok) outcome = "local_restriction_denied";
       });
       if (!result?.ok) return managedError(result?.status ?? 400, "resource_denied");
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(result);
     }
     if (input.resource.operation === "agent.nickname") {
       if (verified.kind !== "person") return managedError(404, "resource_denied");
       const agentId = input.resource.targetId as AgentId;
       const assoc = this.managedAssociation(agentId);
       if (assoc?.active !== 1) return managedError(404, "resource_denied");
-      const owned = await org.registeredExecutionOwnedBy(assoc.executionId, verified.personId);
+      const owned = await authorityRequest(() => org.registeredExecutionOwnedBy(assoc.executionId, verified.personId));
       if (!owned) return managedError(404, "resource_denied");
       const nickname = parseNickname(body.nickname);
       if (nickname === false || nickname === undefined || (typeof body.nickname === "string" && nickname === null))
@@ -2241,7 +2277,7 @@ export class Channel extends DurableObject<Env> {
         if (!result.ok) outcome = "local_restriction_denied";
       });
       if (!result?.ok) return managedError(result?.status ?? 400, "resource_denied");
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(result);
     }
     if (input.resource.operation === "agent.model") {
       const agentId = input.resource.targetId as AgentId;
@@ -2249,7 +2285,8 @@ export class Channel extends DurableObject<Env> {
       if (assoc?.active !== 1) return managedError(404, "resource_denied");
       const isOwnExecution = verified.kind === "execution" && assoc.executionId === verified.executionId;
       const isOwnerPerson =
-        verified.kind === "person" && (await org.registeredExecutionOwnedBy(assoc.executionId, verified.personId));
+        verified.kind === "person" &&
+        (await authorityRequest(() => org.registeredExecutionOwnedBy(assoc.executionId, verified.personId)));
       if (!isOwnExecution && !isOwnerPerson) return managedError(404, "resource_denied");
       const model = parseModelField(body.model, MAX_MODEL_LENGTH);
       const effort = parseModelField(body.effort, MAX_EFFORT_LENGTH);
@@ -2263,7 +2300,7 @@ export class Channel extends DurableObject<Env> {
         if (!result.ok) outcome = "local_restriction_denied";
       });
       if (!result?.ok) return managedError(result?.status ?? 400, "resource_denied");
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(result);
     }
     if (input.resource.operation === "agent.approval") {
       if (verified.kind !== "execution") return managedError(404, "resource_denied");
@@ -2280,7 +2317,7 @@ export class Channel extends DurableObject<Env> {
         if (!result.ok) outcome = "local_restriction_denied";
       });
       if (!result?.ok) return managedError(result?.status ?? 400, "resource_denied");
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(result);
     }
     if (input.resource.operation === "agent.approval.deny") {
       if (verified.kind !== "person") return managedError(404, "resource_denied");
@@ -2334,7 +2371,7 @@ export class Channel extends DurableObject<Env> {
         if (!result.ok) outcome = "local_restriction_denied";
       });
       if (!result?.ok) return managedError(result?.status ?? 400, "resource_denied");
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(result);
     }
     if (input.resource.operation === "agent.role") {
       if (verified.kind !== "person") return managedError(404, "resource_denied");
@@ -2354,7 +2391,7 @@ export class Channel extends DurableObject<Env> {
         if (!result.ok) outcome = "local_restriction_denied";
       });
       if (!result?.ok) return managedError(result?.status ?? 400, "resource_denied");
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      return releaseRoster(result);
     }
     const admitted = await enforcement.check({ ...input, action: "task.read" });
     if (!admitted.ok || !current()) return managedError(404, "resource_denied");
@@ -3367,20 +3404,24 @@ export class Channel extends DurableObject<Env> {
   private async deliverManagedEnd(
     id: AgentId,
     association: { organizationId: string; executionId: string },
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       if (
-        !(await this.env.ORGANIZATION.getByName(association.organizationId).endRegisteredExecution(
-          association.executionId,
-          id,
+        !(await authorityRequest(() =>
+          this.env.ORGANIZATION.getByName(association.organizationId).endRegisteredExecution(
+            association.executionId,
+            id,
+          ),
         ))
       )
         throw new Error("Execution end unavailable.");
       this.ctx.storage.sql.exec("DELETE FROM m1_agent_execution_ends WHERE executionId=?", association.executionId);
+      return true;
     } catch {
       // The inactive association already denies use. Retry only metadata, never credentials.
       const next = Date.now() + 1000;
       if ((this.alarms.deadline("executions") ?? Infinity) > next) await this.alarms.set("executions", next);
+      return false;
     }
   }
 
@@ -3403,12 +3444,13 @@ export class Channel extends DurableObject<Env> {
     }
   }
 
-  private async endManagedAssociation(id: AgentId): Promise<void> {
+  private async endManagedAssociation(id: AgentId): Promise<boolean> {
     const association = this.managedAssociation(id);
     if (association) {
       this.queueManagedEnd(id, association);
-      await this.deliverManagedEnd(id, association);
+      return this.deliverManagedEnd(id, association);
     }
+    return false;
   }
 
   /**

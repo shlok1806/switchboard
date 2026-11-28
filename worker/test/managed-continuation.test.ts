@@ -1,5 +1,5 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentResponse, RegisterAgentRequest } from "../../shared/src/index";
 import type { SafeAgent } from "../../shared/src/m1";
 import { CONTRIBUTOR_ACTIONS } from "../src/principals";
@@ -7,6 +7,7 @@ import { M1_ORIGIN, nativeIdentity } from "./m1-helpers";
 import { bareChannel, legacyBinding } from "./managed-helpers";
 
 beforeEach(reset);
+afterEach(() => vi.restoreAllMocks());
 
 async function continuationFixture() {
   const alice = await nativeIdentity(String(Math.floor(Math.random() * 1e12) + 1000), "alice");
@@ -134,6 +135,87 @@ async function continuationFixture() {
 }
 
 describe("managed continuation and handoff", () => {
+  it("caps apply by predecessor consent and refuses TXN-2 at its expiry without shared effects", async () => {
+    const f = await continuationFixture();
+    const register = (
+      token: string,
+      principalId: string,
+      sessionId: string,
+      continues?: AgentResponse["agent"]["id"],
+    ) =>
+      env.CHANNEL.getByName(f.repo).managedRequest(
+        new Request(`${M1_ORIGIN}/r/${f.repo}/api/agents`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Idempotency-Key": crypto.randomUUID() },
+          body: JSON.stringify({
+            cli: "codex",
+            sessionId,
+            resumed: false,
+            cwd: "/repo",
+            ...(continues ? { continues } : {}),
+            principalId,
+            workspaceId: f.workspaceId,
+          }),
+        }),
+        f.repo,
+      );
+    const predecessor = await register(f.alice.token, f.alicePrincipal.id, "predecessor-race");
+    expect(predecessor.status).toBe(200);
+    const predecessorId = ((await predecessor.json()) as AgentResponse).agent.id;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const expiresAt = Date.now() + 1500;
+    expect(
+      (
+        await f.org.mutateConsent({
+          actor: f.alice.actor,
+          workspaceId: f.workspaceId,
+          key: "race-consent",
+          requestId: "race-consent",
+          remove: false,
+          body: {
+            targetId: predecessorId,
+            action: "agent.handoff.cross_owner",
+            recipient: f.bob.actor.personId,
+            expiresAt,
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    const snapshot = () =>
+      runInDurableObject(f.channel, (_object, state) =>
+        Object.fromEntries(
+          state.storage.sql
+            .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            .toArray()
+            .filter(({ name }) => !/^(sqlite_|_cf_|managed_|registration_|alarm_deadlines$)/.test(name))
+            .map(({ name }) => [
+              name,
+              state.storage.sql.exec(`SELECT * FROM "${name.replaceAll('"', '""')}"`).toArray(),
+            ]),
+        ),
+      );
+    const before = await snapshot();
+    await runInDurableObject(f.org, async (object) => {
+      const original = object.activateRegistration.bind(object);
+      const activate = vi
+        .spyOn(Object.getPrototypeOf(object) as typeof object, "activateRegistration")
+        .mockImplementation(async (ack) => {
+          const result = await original(ack);
+          expect(result.ok).toBe(true);
+          if (result.ok) expect(result.value.expiresAt).toBeLessThanOrEqual(expiresAt);
+          clock.mockReturnValue(expiresAt);
+          return result;
+        });
+      try {
+        expect((await register(f.bob.token, f.bobPrincipal.id, "successor-race", predecessorId)).status).toBe(503);
+      } finally {
+        clock?.mockRestore();
+        activate.mockRestore();
+      }
+    });
+    expect(await snapshot()).toEqual(before);
+  });
+
   it("registers managed agent returning SafeAgent projection and storing no legacy token", async () => {
     const f = await continuationFixture();
     const regBody: RegisterAgentRequest & { principalId: string; workspaceId: string } = {
