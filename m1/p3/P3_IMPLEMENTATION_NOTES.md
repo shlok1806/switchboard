@@ -1947,3 +1947,22 @@ The existing `role`-absence assertion after revoke is retained. Cross-owner posi
 - `cd worker && npx vitest run`: **attempted, exit 1 before test execution**: EROFS writing `worker/node_modules/.vite-temp/vitest.config.ts.timestamp-*.mjs`. **No runtime tests ran; no runtime pass claimed.** No dependency install/config workaround attempted. Manager must run the suite, then commission independent M1-P3-XREVIEW-3 as required by R17.
 - `git diff --check`: passed after implementation, tests and notes/inventory edits. Baseline test guard (read-only `git ls-tree`/`git diff` comparison): zero baseline test files changed by XFIX2; pinned registration diff empty.
 - Escalations: none. DD-1/DD-2 remain binding; no new dependent operation opened. Existing B3/B4 machine-local and transport work remains outside XFIX2. Runtime gate / independent review are remaining verification, not deferred findings.
+
+### XFIX2 fix 1
+
+Manager evidence: `engineering-ops/projects/switchboard-m1/p3_logs/xfix2/summary.tsv:4` identifies the worker runtime gate as the only failed step. Its `06_worker_test.log` was read, including all grouped failures: 55 failed, 1,796 passed, two skipped. No CLI e2e failure or paired baseline is supplied in this batch.
+
+Failure → root cause → fix:
+
+- **54 HTTP 404 failures**: six in `managed-agent-controls.test.ts`, all 41 in `managed-verified-control.test.ts` (at the shared approval-setup assertion), and seven allowlist cases in `managed-xfix2.test.ts`. The XFIX2 release boundary sent the original mutation action to `authorizeChannelRead`, whose deliberate read-only action allowlist rejects it (`worker/src/organization.ts:1422`). Thus successful local mutations could never release their SafeAgent response. Replace only that final operation recheck with the existing bounded `issueMutationPermit` RPC (`worker/src/channel.ts:2168`), which calls the same central `channelDecision` (`worker/src/organization.ts:1924`) and ultimately `decide` (`worker/src/organization.ts:1352`). The fresh receipt is never installed or consumed locally: no second mutation occurs. Check its `expiresAt` synchronously before serialization (`worker/src/channel.ts:2171`), retaining binding/association checks and the independently checked target-read deadline. Original action, resource (including Host), actor, consent, credential expiry and generation remain attached; authority outages still fail closed through `authorityRequest`. This uses existing short-lived authority receipt storage and cleanup rather than adding an RPC or broadening the read-only RPC. No legacy/unlinked execution path changes.
+- **One HTTP 409 failure**, sequential same-Host registration in `managed-xfix2.test.ts`: `second-session` and the fixture's `session` (`worker/test/managed-verified-registration.ts:23`) share the AgentId suffix. The unchanged algorithm intentionally rejects different full sessions with the same AgentId (`worker/src/agents.ts:267`, `worker/src/agents.ts:270`; suffix construction `shared/src/agents.ts:175`). Give this new test's second session a distinct suffix, `second-0002`, and use that identical session for its resumed registration (`worker/test/managed-xfix2.test.ts:202`). All status, independent-revocation, ownership and consent assertions remain unchanged.
+
+Validation executed (Node 22):
+
+- Worker `npm run typecheck`: final run passed, exit 0. An intermediate run exposed Cloudflare RPC union-promise inference at the new wrapper; using the existing `async () => await RPC(...)` pattern corrected it.
+- Worker `npm run lint`: final run passed, exit 0, 252 files checked.
+- `npx vitest run test/managed-agent-controls.test.ts test/managed-verified-control.test.ts test/managed-xfix2.test.ts`: attempted, exit 1 during startup with EROFS writing Vite's generated config under shared `node_modules/.vite-temp`. No runtime tests executed; manager runtime gate remains required. No test/configuration workaround or timeout change.
+- Existing regression coverage remains: real positive operations, exact SafeAgent keys/private-marker absence, cross-owner consent, post-commit revoke/rebind/timeout denial, and sequential/resumed independently revocable Host attachments (`worker/test/managed-xfix2.test.ts:33`, `:77`, `:104`, `:142`, `:188`). No assertion changed, no baseline test edited, and `worker/test/managed-registration.test.ts` untouched.
+- Escalations: none. Runtime success is not claimed.
+
+Final `git diff --check`: passed, exit 0. Only the three files listed above changed for this fix.

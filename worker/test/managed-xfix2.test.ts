@@ -199,8 +199,8 @@ describe("XFIX2 managed response and lifecycle boundaries", () => {
       expect(response.status).toBe(200);
       return ((await response.json()) as { execution: AgentExecution }).execution;
     };
-    const second = await register("second", "second-session");
-    const resumed = await register("resume-new-key", "second-session", true);
+    const second = await register("second", "second-0002");
+    const resumed = await register("resume-new-key", "second-0002", true);
     expect(second.id).not.toBe(resumed.id);
     expect(await f.org.endRegisteredExecution(second.id, second.legacyAgentId ?? "")).toBe(true);
     await runInDurableObject(f.org, (_object, state) => {

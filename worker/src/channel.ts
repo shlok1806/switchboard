@@ -2163,10 +2163,12 @@ export class Channel extends DurableObject<Env> {
         return managedError(404, "resource_denied");
       // End intentionally terminates target enrollment. Its admitted identity is
       // immutable; current actor authority and binding must still hold at release.
-      const released = await enforcement.check(input);
+      // Read authorization rejects mutation actions; request a fresh receipt,
+      // used only for revalidation and never installed or consumed locally.
+      const released = await authorityRequest(async () => await org.issueMutationPermit(input));
       if (!released.ok || !current())
         return managedError(!released.ok && released.status === 503 ? 503 : 404, "resource_denied");
-      if (Date.now() >= released.value.deadline || (read?.ok && Date.now() >= read.value.deadline))
+      if (Date.now() >= released.value.expiresAt || (read?.ok && Date.now() >= read.value.deadline))
         return managedError(404, "resource_denied");
       const latest = this.managedAssociation(result.agent.id);
       if (latest?.executionId !== identity.executionId || latest.active !== (endedIdentity ? 0 : 1))
