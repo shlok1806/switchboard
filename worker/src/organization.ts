@@ -46,7 +46,7 @@ import {
   validPerson,
   workspaceParent,
 } from "./policy";
-import { authorityRequest, type MutationPermit, resourceKey } from "./policy-permits";
+import { AuthorityUnavailable, authorityRequest, type MutationPermit, resourceKey } from "./policy-permits";
 import { administrator, DELEGABLE_ACTIONS, effectiveActions, humanActions, managesPrincipal } from "./principals";
 import { type HostEnrollment, RegistrationEnrollments } from "./registration-enrollments";
 import { IntentConflict, InvalidIntent, registrationIntentRequest } from "./registration-intents";
@@ -56,6 +56,9 @@ import {
   type RegistrationReservation,
   RegistrationReservations,
 } from "./registration-reservations";
+
+import { canonicalSpawnDescriptor, spawnFingerprint } from "./spawn-descriptor";
+import { SPAWN_RESERVATION_TTL_MS, SpawnReservations, type StoredSpawnReservation } from "./spawn-reservations";
 
 const DAY = 86_400_000;
 export interface ChannelAuthorization {
@@ -858,6 +861,208 @@ export class Organization extends DurableObject<Env> {
     };
   }
 
+  /** Reservation-target consent is separate from consent to a running Agent.
+   * This helper runs inside mutateConsent's single synchronous transaction.
+   */
+  private mutateSpawnConsent(
+    state: State,
+    input: {
+      actor: PersonActor;
+      workspaceId: string;
+      id?: string;
+      body: Record<string, unknown>;
+      key: string;
+      requestId: string;
+      remove: boolean;
+      expectedRevision?: number;
+    },
+    body: Record<string, unknown> | OwnerConsent,
+    fingerprint: string,
+  ): NativeResult<{ id: string }> {
+    const revision = state.organization.policyRevision;
+    const deny = (status: 400 | 403 | 409 | 503 = 403): NativeResult<never> => ({
+      ok: false,
+      status,
+      reason:
+        status === 400
+          ? "invalid_consent"
+          : status === 409
+            ? "consent_conflict"
+            : status === 503
+              ? "consent_capacity"
+              : "owner_required",
+      policyRevision: revision,
+    });
+    const reservation = typeof body.targetId === "string" ? this.spawnRecord(body.targetId) : undefined;
+    if (!reservation) return deny();
+    const p = reservation.identity;
+    const now = Date.now();
+    const resource: PolicyResource = {
+      kind: "workspace",
+      organizationId: state.organization.id,
+      id: input.workspaceId,
+      channel: p.channelId,
+      targetId: p.reservationId,
+      ownerPersonId: p.hostOwnerPersonId,
+      hostId: p.hostId,
+      operation: "consent.issue",
+    };
+    const enrollment = this.activeHostEnrollment(state, input.workspaceId, p.hostId, p.provenanceExecutionId);
+    const context: PolicyContext = {
+      ...this.context(state, input.actor, input.workspaceId, false, true),
+      managedPolicy: true,
+      consentIssuance: {
+        kind: "terminal_control",
+        hostId: p.hostId,
+        hostOwnerPersonId: p.hostOwnerPersonId,
+        targetId: p.reservationId,
+        targetOwnerPersonId: p.hostOwnerPersonId,
+      },
+    };
+    if (
+      p.workspaceId !== input.workspaceId ||
+      p.organizationId !== state.organization.id ||
+      !this.channelLinked(state, resource, p.bindingGeneration) ||
+      !enrollment ||
+      enrollment.intentId !== p.provenanceEnrollmentIntentId ||
+      enrollment.ownerPersonId !== p.hostOwnerPersonId ||
+      this.hostOwner(state, p.workspaceId, p.hostId) !== p.hostOwnerPersonId ||
+      decide(input.actor, "workspace.read", resource, context).decision !== "allow"
+    )
+      return deny();
+    const scope = canonical([
+      input.actor.personId,
+      input.workspaceId,
+      input.id ?? "create",
+      "spawn-consent",
+      input.key,
+    ]);
+    const replay = this.ctx.storage.sql
+      .exec<{ fingerprint: string; result: string; expires: number }>(
+        "SELECT fingerprint,result,expires FROM replay WHERE scope=?",
+        scope,
+      )
+      .toArray()[0];
+    if (replay && replay.expires > now)
+      return replay.fingerprint === fingerprint
+        ? (JSON.parse(replay.result) as NativeResult<{ id: string }>)
+        : deny(409);
+    if (input.remove) {
+      if (input.expectedRevision !== revision) return deny(409);
+      if (!input.id || reservation.consentId !== input.id || body.ownerPersonId !== input.actor.personId) return deny();
+      // No running execution is required. Revocation never pretends to roll back
+      // completed effects; dispatch integration must reconcile effect-bearing states.
+      if (!["active", "cancelled", "expired", "failed", "reserved", "consented"].includes(reservation.state))
+        return deny(409);
+      if (["reserved", "consented"].includes(reservation.state))
+        new SpawnReservations(this.ctx.storage.sql).cancel(p.reservationId, now);
+      this.ctx.storage.sql.exec("DELETE FROM owner_consents WHERE id=?", input.id);
+    } else {
+      if (
+        Object.keys(input.body).some(
+          (key) =>
+            ![
+              "action",
+              "operation",
+              "targetId",
+              "targetExecutionId",
+              "hostId",
+              "fingerprint",
+              "recipient",
+              "expiresAt",
+            ].includes(key),
+        ) ||
+        body.action !== "terminal_control" ||
+        body.hostId !== p.hostId ||
+        body.fingerprint !== p.fingerprint ||
+        body.targetExecutionId !== p.reservedExecutionId ||
+        !("recipient" in body) ||
+        body.recipient !== p.requesterPersonId ||
+        typeof body.expiresAt !== "number" ||
+        !Number.isSafeInteger(body.expiresAt) ||
+        body.expiresAt <= now ||
+        body.expiresAt > p.expiresAt
+      )
+        return deny(400);
+      if (!["reserved", "consented"].includes(reservation.state) || p.expiresAt <= now || reservation.consentId)
+        return deny(409);
+      const requester: PersonActor = { kind: "person", personId: p.requesterPersonId, githubId: p.requesterGithubId };
+      const principal = this.identityRow<AgentPrincipal>("principals", p.targetPrincipalId);
+      const grant = this.grantFor(p.targetPrincipalId, p.workspaceId);
+      const start = { ...resource, operation: "host.spawn.reserve" };
+      const requesterContext: PolicyContext = {
+        ...this.context(state, requester, p.workspaceId, false, true),
+        managedPolicy: true,
+        hostAuthority: { hostId: p.hostId, ownerPersonId: p.hostOwnerPersonId },
+      };
+      if (
+        !principal ||
+        !grant ||
+        !managesPrincipal(state, p.requesterPersonId, principal) ||
+        !managesPrincipal(state, p.hostOwnerPersonId, principal) ||
+        effectiveActions(
+          state,
+          principal,
+          grant,
+          this.identityCeiling(state.organization.id),
+          this.identityCeiling(p.workspaceId),
+          now,
+        ).length === 0 ||
+        decide(requester, "agent.execution.start", start, requesterContext).decision !== "allow" ||
+        body.expiresAt > grant.expiresAt
+      )
+        return deny();
+      this.ctx.storage.sql.exec("DELETE FROM owner_consents WHERE json_extract(body,'$.expiresAt')<=?", now);
+      if (
+        this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM owner_consents").one().n >=
+        MANAGED_RECORD_CAP
+      )
+        return deny(503);
+      const id = crypto.randomUUID();
+      const consent: OwnerConsent = {
+        ownerPersonId: input.actor.personId,
+        personId: p.requesterPersonId,
+        workspaceId: p.workspaceId,
+        targetId: p.reservationId,
+        action: "terminal_control",
+        operation: "host.spawn",
+        fingerprint: p.fingerprint,
+        hostId: p.hostId,
+        targetOwnerPersonId: p.hostOwnerPersonId,
+        targetExecutionId: p.reservedExecutionId,
+        enrollmentIntentId: p.provenanceEnrollmentIntentId,
+        expiresAt: body.expiresAt,
+      };
+      this.ctx.storage.sql.exec("INSERT INTO owner_consents VALUES(?,?)", id, JSON.stringify(consent));
+      new SpawnReservations(this.ctx.storage.sql).consent(p.reservationId, id, now);
+      input = { ...input, id };
+    }
+    state.organization.policyRevision++;
+    this.save(state);
+    this.audit(
+      input.actor,
+      "workspace.read",
+      resource,
+      true,
+      input.remove ? "spawn_consent_revoked" : "spawn_consent_granted",
+      state.organization.policyRevision,
+      input.requestId,
+    );
+    const result: NativeResult<{ id: string }> = {
+      ok: true,
+      value: { id: input.id as string },
+      policyRevision: state.organization.policyRevision,
+    };
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO replay VALUES(?,?,?,?)",
+      scope,
+      fingerprint,
+      JSON.stringify(result),
+      now + DAY,
+    );
+    return result;
+  }
+
   /** Resolve target ownership from enrolled executions, never from resource/body owner claims. */
   private consentTarget(workspaceId: string, targetId: string, channel?: string): AgentExecution | undefined {
     const rows = this.ctx.storage.sql
@@ -903,7 +1108,38 @@ export class Organization extends DurableObject<Env> {
             .exec<{ body: string }>("SELECT body FROM owner_consents WHERE id=?", input.id)
             .toArray()[0]
         : undefined;
-      const body = input.remove && prior ? (JSON.parse(prior.body) as OwnerConsent) : input.body;
+      // A retained correlation permits idempotent DELETE after the consent row
+      // is gone. It confers no authority; the owner decision is repeated below.
+      const revokedSpawn =
+        input.remove &&
+        !prior &&
+        input.id &&
+        this.ctx.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type='table' AND name='spawn_reservations'")
+          .toArray().length
+          ? this.ctx.storage.sql
+              .exec<{ identity: string }>(
+                "SELECT identity FROM spawn_reservations WHERE consent_id=? LIMIT 1",
+                input.id,
+              )
+              .toArray()[0]
+          : undefined;
+      const revokedIdentity = revokedSpawn
+        ? (JSON.parse(revokedSpawn.identity) as import("./spawn-reservations").SpawnReservationIdentity)
+        : undefined;
+      const body =
+        input.remove && prior
+          ? (JSON.parse(prior.body) as OwnerConsent)
+          : revokedIdentity
+            ? {
+                operation: "host.spawn",
+                action: "terminal_control",
+                targetId: revokedIdentity.reservationId,
+                ownerPersonId: revokedIdentity.hostOwnerPersonId,
+              }
+            : input.body;
+      if ("operation" in body && body.operation === "host.spawn")
+        return this.mutateSpawnConsent(state, input, body, fingerprint);
       const targetId = "targetId" in body ? body.targetId : undefined;
       const action = body.action;
       const CONSENT_ACTIONS = [...PRIVATE_ACTIONS, "terminal_control", "channel.history.read"];
@@ -1153,6 +1389,348 @@ export class Organization extends DurableObject<Env> {
     return row;
   }
 
+  /** Immutable owner evidence survives attachment revocation. Metadata is never evidence. */
+  private hostOwner(state: State, workspaceId: string, hostId: string): string | undefined {
+    if (
+      !this.ctx.storage.sql
+        .exec("SELECT name FROM sqlite_master WHERE type='table' AND name='host_enrollment_owners'")
+        .toArray().length
+    )
+      return undefined;
+    return this.ctx.storage.sql
+      .exec<{ ownerPersonId: string }>(
+        "SELECT ownerPersonId FROM host_enrollment_owners WHERE organizationId=? AND workspaceId=? AND hostId=?",
+        state.organization.id,
+        workspaceId,
+        hostId,
+      )
+      .toArray()[0]?.ownerPersonId;
+  }
+
+  private spawnRecord(id: string): StoredSpawnReservation | undefined {
+    if (
+      !this.ctx.storage.sql
+        .exec("SELECT name FROM sqlite_master WHERE type='table' AND name='spawn_reservations'")
+        .toArray().length
+    )
+      return undefined;
+    return new SpawnReservations(this.ctx.storage.sql).get(id);
+  }
+
+  /** Populate trusted policy facts for Host operations, with no caller owner claims.
+   * A reservation always reuses its exact original provenance attachment.
+   */
+  private hostContext(state: State, input: ChannelAuthorization, context: PolicyContext): boolean {
+    const { resource } = input;
+    if (resource.operation === "host.list") return true;
+    const hostId = resource.hostId;
+    if (!hostId) return false;
+    const owner = this.hostOwner(state, resource.id, hostId);
+    if (!owner || resource.ownerPersonId !== owner) return false;
+    const reservationOperation = /^host\.spawn(?::|\.(status|descriptor|cancel)$)/.test(resource.operation ?? "");
+    const reservation = reservationOperation ? this.spawnRecord(resource.targetId ?? "") : undefined;
+    if (reservationOperation) {
+      if (!reservation) return false;
+      const p = reservation.identity;
+      if (
+        p.organizationId !== state.organization.id ||
+        p.workspaceId !== resource.id ||
+        p.channelId !== resource.channel ||
+        p.bindingGeneration !== input.generation ||
+        p.hostId !== hostId ||
+        p.hostOwnerPersonId !== owner
+      )
+        return false;
+      const enrollment = this.activeHostEnrollment(state, resource.id, hostId, p.provenanceExecutionId);
+      if (!enrollment || enrollment.intentId !== p.provenanceEnrollmentIntentId || enrollment.ownerPersonId !== owner)
+        return false;
+      context.hostAuthority = {
+        hostId,
+        ownerPersonId: owner,
+        reservation: {
+          reservationId: p.reservationId,
+          requesterPersonId: p.requesterPersonId,
+          reservedExecutionId: p.reservedExecutionId,
+          fingerprint: p.fingerprint,
+          enrollmentIntentId: p.provenanceEnrollmentIntentId,
+        },
+      };
+      if (resource.operation?.startsWith("host.spawn:")) {
+        // Dispatch admission is opened only with the prepared local intent +
+        // confirmation/send receipt protocol. A precursor is never a permit.
+        return false;
+      }
+    } else context.hostAuthority = { hostId, ownerPersonId: owner };
+    return true;
+  }
+
+  /** Inactive precursor only. No Channel/Host command, execution or credential is
+   * created here. Both pre-hash and commit-time checks use current authority.
+   */
+  async reserveHostSpawn(
+    input: ChannelAuthorization,
+    body: Record<string, unknown>,
+    key: string,
+  ): Promise<NativeResult<{ reservationId: string; reservedExecutionId: string; state: string; expiresAt: number }>> {
+    const denied = (status: 400 | 404 | 409 | 503 = 404): NativeResult<never> => ({
+      ok: false,
+      status,
+      reason:
+        status === 400
+          ? "invalid_spawn"
+          : status === 409
+            ? "spawn_conflict"
+            : status === 503
+              ? "authority_unavailable"
+              : "resource_denied",
+      policyRevision: this.load()?.organization.policyRevision ?? 0,
+    });
+    if (!text(key, 128) || new TextEncoder().encode(key).length > 128) return denied(400);
+    const prepare = () => {
+      const state = this.load();
+      if (
+        !state ||
+        !validPerson(input.actor) ||
+        input.action !== "agent.execution.start" ||
+        input.resource.operation !== "host.spawn.reserve" ||
+        !Number.isSafeInteger(input.credentialExpiresAt) ||
+        (input.credentialExpiresAt ?? 0) <= Date.now()
+      )
+        return undefined;
+      // Native ownership is resolved here, never supplied by HTTP callers.
+      if (!input.resource.hostId) return undefined;
+      const resolvedOwner = this.hostOwner(state, input.resource.id, input.resource.hostId);
+      if (!resolvedOwner) return undefined;
+      input = { ...input, resource: { ...input.resource, ownerPersonId: resolvedOwner } };
+      const admission = this.channelDecision(input);
+      if (!admission.ok || !input.resource.hostId) return undefined;
+      const owner = this.hostOwner(state, input.resource.id, input.resource.hostId);
+      if (!owner || input.resource.ownerPersonId !== owner) return undefined;
+      const row = this.ctx.storage.sql
+        .exec<{ executionId: string }>(
+          "SELECT executionId FROM host_enrollments WHERE organizationId=? AND workspaceId=? AND hostId=? AND revokedAt IS NULL ORDER BY createdAt DESC LIMIT 1",
+          state.organization.id,
+          input.resource.id,
+          input.resource.hostId,
+        )
+        .toArray()[0];
+      const enrollment = row
+        ? this.activeHostEnrollment(state, input.resource.id, input.resource.hostId, row.executionId)
+        : undefined;
+      const principal =
+        typeof body.targetPrincipalId === "string"
+          ? this.identityRow<AgentPrincipal>("principals", body.targetPrincipalId)
+          : undefined;
+      const grant = principal ? this.grantFor(principal.id, input.resource.id) : undefined;
+      if (
+        !enrollment ||
+        enrollment.ownerPersonId !== owner ||
+        !principal ||
+        !grant ||
+        !managesPrincipal(state, (input.actor as PersonActor).personId, principal) ||
+        !managesPrincipal(state, owner, principal) ||
+        effectiveActions(
+          state,
+          principal,
+          grant,
+          this.identityCeiling(state.organization.id),
+          this.identityCeiling(input.resource.id),
+          Date.now(),
+        ).length === 0
+      )
+        return undefined;
+      const ownerProof = this.ctx.storage.sql
+        .exec<{ payload: string }>(
+          "SELECT payload FROM registration_reservations WHERE json_extract(payload,'$.intentId')=? AND state='completed' LIMIT 1",
+          enrollment.intentId,
+        )
+        .toArray()[0];
+      if (!ownerProof) return undefined;
+      const ownerActor: PersonActor = {
+        kind: "person",
+        personId: owner,
+        githubId: (JSON.parse(ownerProof.payload) as RegistrationReservation).actorGithubId,
+      };
+      const ownerContext = {
+        ...this.context(state, ownerActor, input.resource.id, false, true),
+        managedPolicy: true,
+        hostAuthority: { hostId: input.resource.hostId, ownerPersonId: owner },
+      };
+      if (decide(ownerActor, "agent.execution.start", input.resource, ownerContext).decision !== "allow")
+        return undefined;
+      // Continuation joins the existing handoff protocol in the next integration
+      // stage; never reserve a predecessor without both recipient checks.
+      if (body.from !== undefined) return undefined;
+      return { state, enrollment, principal, grant, owner };
+    };
+    try {
+      const first = prepare();
+      if (!first) return denied();
+      const descriptor = canonicalSpawnDescriptor(
+        {
+          organizationId: first.state.organization.id,
+          workspaceId: input.resource.id,
+          channelId: input.resource.channel as string,
+          generation: input.generation,
+          hostId: input.resource.hostId as string,
+          hostOwnerPersonId: first.owner,
+          enrollmentIntentId: first.enrollment.intentId,
+          enrollmentExecutionId: first.enrollment.executionId,
+          requesterPersonId: (input.actor as PersonActor).personId,
+          predecessorExecutionId: null,
+        },
+        body,
+      );
+      const fingerprint = await spawnFingerprint(descriptor);
+      return this.ctx.storage.transactionSync(() => {
+        const current = prepare();
+        if (
+          !current ||
+          current.owner !== first.owner ||
+          current.enrollment.intentId !== first.enrollment.intentId ||
+          current.enrollment.executionId !== first.enrollment.executionId ||
+          current.state.organization.policyRevision !== first.state.organization.policyRevision
+        )
+          return denied();
+        const now = Date.now();
+        const record = new SpawnReservations(this.ctx.storage.sql).reserve(
+          {
+            schemaVersion: 1,
+            reservationId: crypto.randomUUID(),
+            reservedExecutionId: `${current.state.organization.id}:${crypto.randomUUID()}`,
+            organizationId: current.state.organization.id,
+            workspaceId: input.resource.id,
+            channelId: input.resource.channel as string,
+            bindingGeneration: input.generation,
+            requesterPersonId: (input.actor as PersonActor).personId,
+            requesterGithubId: (input.actor as PersonActor).githubId,
+            targetPrincipalId: current.principal.id,
+            hostId: input.resource.hostId as string,
+            hostOwnerPersonId: current.owner,
+            provenanceEnrollmentIntentId: current.enrollment.intentId,
+            provenanceExecutionId: current.enrollment.executionId,
+            canonicalDescriptor: descriptor,
+            fingerprint,
+            idempotencyKey: key,
+            createdAt: now,
+            expiresAt: Math.min(
+              now + SPAWN_RESERVATION_TTL_MS,
+              input.credentialExpiresAt as number,
+              current.grant.expiresAt,
+            ),
+          },
+          now,
+        );
+        this.audit(
+          input.actor as PersonActor,
+          input.action,
+          { ...input.resource, targetId: record.identity.reservationId },
+          true,
+          "spawn_reserved",
+          current.state.organization.policyRevision,
+          input.requestId,
+        );
+        return {
+          ok: true,
+          value: {
+            reservationId: record.identity.reservationId,
+            reservedExecutionId: record.identity.reservedExecutionId,
+            state: record.state,
+            expiresAt: record.identity.expiresAt,
+          },
+          policyRevision: current.state.organization.policyRevision,
+        };
+      });
+    } catch (error) {
+      if (error instanceof InvalidIntent) return denied(400);
+      if (error instanceof IntentConflict) return denied(409);
+      if (error instanceof AuthorityUnavailable) return denied(503);
+      throw error;
+    }
+  }
+
+  /** Participant status, owner-only descriptor, and Org-local pre-dispatch cancel.
+   * No await between the fresh decision and projection/commit. IDs confer no access.
+   */
+  hostSpawnReservation(
+    input: ChannelAuthorization,
+  ): NativeResult<{ reservationId: string; state: string; expiresAt: number; descriptor?: string }> {
+    return this.ctx.storage.transactionSync(() => {
+      // Resolve target facts internally. Caller-provided Host/owner hints never
+      // establish identity; channelDecision still verifies scope and provenance.
+      const target = this.spawnRecord(input.resource.targetId ?? "");
+      if (target)
+        input = {
+          ...input,
+          resource: {
+            ...input.resource,
+            hostId: target.identity.hostId,
+            ownerPersonId: target.identity.hostOwnerPersonId,
+          },
+        };
+      const admission = this.channelDecision(input);
+      const deny = (status: 404 | 409 = 404): NativeResult<never> => ({
+        ok: false,
+        status,
+        reason: status === 409 ? "spawn_conflict" : "resource_denied",
+        policyRevision: admission.policyRevision,
+      });
+      if (
+        !admission.ok ||
+        !Number.isSafeInteger(input.credentialExpiresAt) ||
+        (input.credentialExpiresAt ?? 0) <= Date.now() ||
+        input.action !== "workspace.read" ||
+        !["host.spawn.status", "host.spawn.descriptor", "host.spawn.cancel"].includes(input.resource.operation ?? "")
+      )
+        return deny();
+      let record = this.spawnRecord(input.resource.targetId ?? "");
+      if (!record) return deny();
+      const store = new SpawnReservations(this.ctx.storage.sql);
+      if (input.resource.operation === "host.spawn.cancel") {
+        const previousState = record.state;
+        try {
+          record = store.cancel(record.identity.reservationId);
+        } catch (error) {
+          if (error instanceof IntentConflict) return deny(409);
+          throw error;
+        }
+        if (record.state !== previousState) {
+          const state = this.load();
+          if (!state) throw new AuthorityUnavailable();
+          if (record.consentId) this.ctx.storage.sql.exec("DELETE FROM owner_consents WHERE id=?", record.consentId);
+          state.organization.policyRevision++;
+          this.save(state);
+          this.audit(
+            admission.value.actor,
+            "workspace.read",
+            input.resource,
+            true,
+            "spawn_cancelled",
+            state.organization.policyRevision,
+            input.requestId,
+          );
+          admission.policyRevision = state.organization.policyRevision;
+        }
+      } else {
+        store.prune();
+        record = store.get(record.identity.reservationId);
+        if (!record) return deny();
+      }
+      return {
+        ok: true,
+        value: {
+          reservationId: record.identity.reservationId,
+          state: record.state,
+          expiresAt: record.identity.expiresAt,
+          ...(input.resource.operation === "host.spawn.descriptor"
+            ? { descriptor: record.identity.canonicalDescriptor }
+            : {}),
+        },
+        policyRevision: admission.policyRevision,
+      };
+    });
+  }
+
   /** Current facts and exact finalized binding, shared by read decisions and permit issuance. */
   private channelDecision(
     input: ChannelAuthorization,
@@ -1231,6 +1809,8 @@ export class Organization extends DurableObject<Env> {
         },
       };
     } else context = { ...this.context(state, actor, input.resource.id, false, true), managedPolicy: true, now };
+    if (input.resource.operation?.startsWith("host.") && !this.hostContext(state, input, context))
+      return deny("host_authority_unavailable");
     let targetIdentity: { principalId: string; executionId: string; ownerPersonId: string } | undefined;
     if (input.action === "agent.view" && input.resource.targetId !== "agents") {
       const target = this.consentTarget(input.resource.id, input.resource.targetId ?? "", input.resource.channel);
@@ -2101,9 +2681,10 @@ export class Organization extends DurableObject<Env> {
         ].includes(input.action) &&
         !(
           input.action === "workspace.read" &&
-          input.resource.operation === "presence.join" &&
-          actor.kind === "person" &&
-          input.resource.targetId === actor.personId
+          (input.resource.operation === "host.spawn.cancel" ||
+            (input.resource.operation === "presence.join" &&
+              actor.kind === "person" &&
+              input.resource.targetId === actor.personId))
         )
       )
         return deny("unsupported_permit_action");

@@ -132,11 +132,14 @@ describe("managed RPC bypass closure", () => {
       ],
       takeover: [["POST", "/api/tasks/1/takeover", "task.update"]],
       hosts: [
-        ["GET", "/api/hosts", null],
+        ["GET", "/api/spawn-reservations/reservation", "workspace.read"],
+        ["GET", "/api/spawn-reservations/reservation/descriptor", "workspace.read"],
+        ["DELETE", "/api/spawn-reservations/reservation", "workspace.read"],
+        ["GET", "/api/hosts", "workspace.read"],
         ["POST", "/api/hosts", null],
         ["POST", "/api/hosts/local/allow", null],
         ["DELETE", "/api/hosts/local", null],
-        ["POST", "/api/agents/spawn", null],
+        ["POST", "/api/agents/spawn", "agent.execution.start"],
         ["POST", `${target}/stop`, null],
         ["POST", `${target}/pause`, null],
         ["POST", `${target}/resume`, null],
@@ -248,11 +251,13 @@ describe("managed RPC bypass closure", () => {
         const taskCreate =
           binding.state === "linked" && binding.version === 1 && method === "POST" && path === "/api/tasks";
         const artifact = binding.state === "linked" && binding.version === 1 && path === "/api/artifacts/guide";
+        const spawn = binding.state === "linked" && binding.version === 1 && path === "/api/agents/spawn";
+        const hosts = binding.state === "linked" && binding.version === 1 && path === "/api/hosts";
         const settings = binding.state === "linked" && binding.version === 1 && path === "/api/settings/langfuse";
         expect(response.status, `${binding.state}/${binding.version}: ${method} ${path}`).toBe(
           settings
             ? 503
-            : persons || history || librarian
+            : persons || history || librarian || hosts
               ? 200
               : memory
                 ? method === "GET"
@@ -260,48 +265,53 @@ describe("managed RPC bypass closure", () => {
                   : 403
                 : brief
                   ? 403
-                  : skillFiles || artifact || taskCreate
+                  : skillFiles || artifact || taskCreate || spawn
                     ? 400
                     : 404,
         );
         expect(await response.json()).toEqual(
           settings
             ? { ok: false, reason: "authority_unavailable" }
-            : persons
-              ? {
-                  persons: [f.actor.personId, f.recipient.personId]
-                    .sort((a, b) => a.localeCompare(b))
-                    .map((personId) => ({ personId })),
-                }
-              : history
-                ? { events: [], cursor: 0 }
-                : librarian
-                  ? {
-                      cursor: null,
-                      through: 0,
-                      more: false,
-                      changes: [],
-                      quiet: [],
-                      quietStarted: [],
-                      quietEnded: [],
-                      brief: { pages: 0, writesToday: 0, perDay: 40, librarianToday: 0, librarianPerDay: 30 },
-                    }
-                  : memory
-                    ? method === "GET"
-                      ? { notes: [] }
-                      : { ok: false, reason: "memory_requires_agent" }
-                    : brief
-                      ? { ok: false, reason: "brief_requires_agent" }
-                      : artifact
-                        ? { ok: false, reason: "invalid_artifact" }
-                        : skillFiles
-                          ? {
-                              ok: false,
-                              reason: path === "/api/skills/guide" ? "invalid_skill_manifest" : "invalid_skill_chunks",
-                            }
-                          : taskCreate
-                            ? { ok: false, reason: "invalid_task" }
-                            : { ok: false, reason: "resource_denied" },
+            : hosts
+              ? { hosts: [] }
+              : persons
+                ? {
+                    persons: [f.actor.personId, f.recipient.personId]
+                      .sort((a, b) => a.localeCompare(b))
+                      .map((personId) => ({ personId })),
+                  }
+                : history
+                  ? { events: [], cursor: 0 }
+                  : librarian
+                    ? {
+                        cursor: null,
+                        through: 0,
+                        more: false,
+                        changes: [],
+                        quiet: [],
+                        quietStarted: [],
+                        quietEnded: [],
+                        brief: { pages: 0, writesToday: 0, perDay: 40, librarianToday: 0, librarianPerDay: 30 },
+                      }
+                    : memory
+                      ? method === "GET"
+                        ? { notes: [] }
+                        : { ok: false, reason: "memory_requires_agent" }
+                      : brief
+                        ? { ok: false, reason: "brief_requires_agent" }
+                        : artifact
+                          ? { ok: false, reason: "invalid_artifact" }
+                          : skillFiles
+                            ? {
+                                ok: false,
+                                reason:
+                                  path === "/api/skills/guide" ? "invalid_skill_manifest" : "invalid_skill_chunks",
+                              }
+                            : spawn
+                              ? { ok: false, reason: "invalid_spawn" }
+                              : taskCreate
+                                ? { ok: false, reason: "invalid_task" }
+                                : { ok: false, reason: "resource_denied" },
         );
       }
     }

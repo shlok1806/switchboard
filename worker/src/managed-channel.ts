@@ -15,7 +15,15 @@ function matchReadRoute(method: string, path: string): ManagedReadRoute | null {
     return { action: "channel.update.read", targetId: "skill-files", operation: "skill-files.read" };
   if (method === "GET" && path === "/api/settings/langfuse")
     return { action: "workspace.manage", targetId: "langfuse", operation: "langfuse.read" };
+  const reservation = /^\/api\/spawn-reservations\/([A-Za-z0-9-]{1,128})(\/descriptor)?$/.exec(path);
+  if (method === "GET" && reservation?.[1])
+    return {
+      action: "workspace.read",
+      targetId: reservation[1],
+      operation: reservation[2] ? "host.spawn.descriptor" : "host.spawn.status",
+    };
   if (method !== "GET") return null;
+  if (path === "/api/hosts") return { action: "workspace.read", targetId: "hosts", operation: "host.list" };
   if (path === "/api/librarian")
     return { action: "channel.history.read", targetId: "librarian", operation: "librarian.read" };
   if (path === "/api/persons") return { action: "workspace.read", targetId: "persons", operation: "persons.read" };
@@ -134,6 +142,12 @@ export async function managedRead<T>(options: {
 
 /** Only implemented mutations are admitted; an unrecognized router path remains denied. */
 function matchWriteRoute(method: string, path: string): ManagedReadRoute | null {
+  if (method === "POST" && path === "/api/agents/spawn")
+    return { action: "agent.execution.start", targetId: "spawn", operation: "host.spawn.reserve" };
+  const reservation = /^\/api\/spawn-reservations\/([A-Za-z0-9-]{1,128})$/.exec(path);
+  if (method === "DELETE" && reservation?.[1])
+    return { action: "workspace.read", targetId: reservation[1], operation: "host.spawn.cancel" };
+
   if (["PUT", "DELETE"].includes(method) && path === "/api/settings/langfuse")
     return {
       action: "workspace.manage",
@@ -214,6 +228,11 @@ function matchWriteRoute(method: string, path: string): ManagedReadRoute | null 
 
 /** Admission metadata for implemented operations only. Unknown operations stay closed. */
 export const MANAGED_OPERATIONS = {
+  "host.list": { action: "workspace.read", mode: "read" },
+  "host.spawn.reserve": { action: "agent.execution.start", mode: "write" },
+  "host.spawn.status": { action: "workspace.read", mode: "read" },
+  "host.spawn.descriptor": { action: "workspace.read", mode: "read" },
+  "host.spawn.cancel": { action: "workspace.read", mode: "write" },
   "langfuse.read": { action: "workspace.manage", mode: "read" },
   "langfuse.write": { action: "workspace.manage", mode: "write" },
   "langfuse.delete": { action: "workspace.manage", mode: "write" },

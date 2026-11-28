@@ -39,6 +39,8 @@ export interface OwnerConsent {
   action: string;
   expiresAt: number;
   hostId?: string;
+  operation?: string;
+  fingerprint?: string;
   /** Host-local consent provenance, resolved only by verified completion. */
   targetOwnerPersonId?: string;
   enrollmentIntentId?: string;
@@ -46,6 +48,21 @@ export interface OwnerConsent {
 }
 
 export interface PolicyContext {
+  /** Organization-resolved immutable Host/reservation facts, not request data.
+   * Host operations deny until the authority resolver supplies these facts.
+   */
+  hostAuthority?: {
+    hostId: string;
+    ownerPersonId: string;
+    bootstrap?: boolean;
+    reservation?: {
+      reservationId: string;
+      requesterPersonId: string;
+      reservedExecutionId: string;
+      fingerprint: string;
+      enrollmentIntentId: string;
+    };
+  };
   /** Authority-resolved enrollment and target facts, never caller assertions. */
   consentIssuance?: {
     kind: string;
@@ -158,6 +175,9 @@ export function decide(actor: unknown, action: string, resource: PolicyResource,
       ? result("allow", "integration_mirror_only")
       : result("deny", "integration_scope_denied");
   }
+  // Host control/config is human-only. In particular, a delegable read grant
+  // cannot expose reservation descriptors through the execution fast return.
+  if (resource.operation?.startsWith("host.") && !validPerson(actor)) return result("deny", "host_person_required");
   const verified = context.verifiedExecution;
   if (verified && actor && typeof actor === "object" && "kind" in actor && actor.kind === "execution") {
     const a = actor as VerifiedExecution;
@@ -224,7 +244,11 @@ export function decide(actor: unknown, action: string, resource: PolicyResource,
       : result("deny", "action_denied");
   }
   if (!context.workspaceActive) return result("deny", "workspace_inactive");
+  const isHostOperation = resource.operation?.startsWith("host.") === true;
+  const isHostControl = /^host\.(spawn|stop|pause|resume):/.test(resource.operation ?? "");
+  const isHostConfig = /^host\.(register|remove|allow):/.test(resource.operation ?? "");
   const isControlEffect =
+    isHostControl ||
     resource.operation === "terminal.input" ||
     resource.operation === "agent.approval.deny" ||
     resource.operation === "approval.control";
@@ -237,6 +261,7 @@ export function decide(actor: unknown, action: string, resource: PolicyResource,
   if (
     admin &&
     resource.operation !== "consent.issue" &&
+    !isHostOperation &&
     !requiresTargetOwnerConsent &&
     (["workspace.manage", "workspace.member.manage"].includes(action) ||
       (context.identityPolicy && ["agent.register", "agent.grant.manage", "agent.execution.revoke"].includes(action)) ||
@@ -253,6 +278,49 @@ export function decide(actor: unknown, action: string, resource: PolicyResource,
   )
     return result("deny", "workspace_membership_required");
   if (context.managedPolicy) {
+    if (isHostOperation) {
+      const operation = resource.operation ?? "";
+      const expectedAction =
+        operation === "host.list" ||
+        ["host.spawn.status", "host.spawn.descriptor", "host.spawn.cancel"].includes(operation)
+          ? "workspace.read"
+          : isHostConfig
+            ? "workspace.manage"
+            : operation === "host.spawn.reserve" || /^host\.(spawn|resume):/.test(operation)
+              ? "agent.execution.start"
+              : /^host\.(stop|pause):/.test(operation)
+                ? "agent.execution.revoke"
+                : null;
+      if (!expectedAction || expectedAction !== action) return result("deny", "host_operation_denied");
+    }
+    if (isHostOperation && resource.operation !== "host.list") {
+      const host = context.hostAuthority;
+      if (!host || !resource.hostId || resource.hostId !== host.hostId || resource.ownerPersonId !== host.ownerPersonId)
+        return result("deny", "host_authority_required");
+      if (isHostConfig && host.ownerPersonId !== actor.personId) return result("deny", "host_owner_required");
+      if (host.bootstrap && !resource.operation?.startsWith("host.register:"))
+        return result("deny", "host_enrollment_required");
+      if (["host.spawn.status", "host.spawn.descriptor", "host.spawn.cancel"].includes(resource.operation ?? "")) {
+        const reservation = host.reservation;
+        if (
+          !reservation ||
+          resource.targetId !== reservation.reservationId ||
+          (actor.personId !== host.ownerPersonId &&
+            (resource.operation === "host.spawn.descriptor" || actor.personId !== reservation.requesterPersonId))
+        )
+          return result("deny", "spawn_participant_required");
+      }
+      if (resource.operation?.startsWith("host.spawn:")) {
+        const reservation = host.reservation;
+        if (
+          !reservation ||
+          resource.targetId !== reservation.reservationId ||
+          actor.personId !== reservation.requesterPersonId ||
+          resource.operation !== `host.spawn:${reservation.reservationId}:${reservation.fingerprint}`
+        )
+          return result("deny", "spawn_reservation_required");
+      }
+    }
     if (resource.operation === "consent.issue") {
       const issuance = context.consentIssuance;
       return action === "workspace.read" &&
@@ -292,10 +360,23 @@ export function decide(actor: unknown, action: string, resource: PolicyResource,
             consent.workspaceId === resource.id &&
             consent.targetId === resource.targetId &&
             consent.action === requiredConsentAction &&
+            (resource.operation?.startsWith("host.spawn:")
+              ? Boolean(
+                  context.hostAuthority?.reservation &&
+                    consent.operation === "host.spawn" &&
+                    consent.fingerprint === context.hostAuthority.reservation.fingerprint &&
+                    consent.targetExecutionId === context.hostAuthority.reservation.reservedExecutionId &&
+                    consent.enrollmentIntentId === context.hostAuthority.reservation.enrollmentIntentId &&
+                    consent.targetOwnerPersonId === owner,
+                )
+              : consent.operation !== "host.spawn") &&
             hostMatches &&
             consent.expiresAt > (context.now ?? Date.now())));
       if (!authorized) return result("deny", "owner_consent_required");
-      return result("allow", "owner_or_consent");
+      // Private actions have a separate owner/consent permission model and are
+      // intentionally absent from role action sets. Host control must ALSO pass
+      // the role action check below (START remains manager-only).
+      if (!isHostControl) return result("allow", "owner_or_consent");
     }
     const actions =
       member.role === "manager"

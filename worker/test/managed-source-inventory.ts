@@ -25,6 +25,10 @@ export const SOURCE_INVENTORY = {
   "http:hosts-api:/^\\/api\\/agents\\/([^/]+)\\/(stop|pause|resume)$/;": ["H36", "facade-or-denial"],
   "http:hosts-api:/^\\/api\\/hosts\\/([^/]+)$/;": ["H36", "facade-or-denial"],
   "http:hosts-api:/^\\/api\\/hosts\\/([^/]+)\\/allow$/;": ["H36", "facade-or-denial"],
+  "http:hosts-api:/^\\/api\\/spawn-reservations\\/([A-Za-z0-9-]{1,128})(\\/descriptor)?$/;": [
+    "H36",
+    "facade-or-denial",
+  ],
   "http:hosts-api:/api/hosts": ["H36", "facade-or-denial"],
   "http:hosts-api:/api/agents/spawn": ["H36", "facade-or-denial"],
   "http:memory-api:POST /api/memory": ["H07", "facade-or-denial"],

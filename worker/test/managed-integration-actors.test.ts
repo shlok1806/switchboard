@@ -295,3 +295,117 @@ describe("typed GitHub mirror scope", () => {
     ).toBe("deny");
   });
 });
+
+// B3b carry-forward B2R-2: external payloads never select the internal mirror identity.
+describe("forged integration actors", () => {
+  function forged(f: Awaited<ReturnType<typeof queryExecutionFixture>>): IntegrationActor {
+    return { kind: "integration", provider: "github", repository: f.repo, workspaceId: f.workspaceId, generation: 1 };
+  }
+  async function effects(f: Awaited<ReturnType<typeof queryExecutionFixture>>) {
+    return runInDurableObject(f.channel, (_object, state) => ({
+      tasks: state.storage.sql.exec("SELECT * FROM tasks").toArray(),
+      agents: state.storage.sql.exec("SELECT * FROM agents").toArray(),
+      events: state.storage.sql.exec("SELECT * FROM events").toArray(),
+    }));
+  }
+  for (const surface of ["headers", "body", "query", "upgrade", "mcp"])
+    for (const authenticated of [false, true])
+      it(`rejects an integration actor supplied through external ${surface} (authenticated=${authenticated}) without effects or private bytes`, async () => {
+        const { nativeFetch } = await import("./m1-helpers");
+        const f = await queryExecutionFixture();
+        const actor = forged(f);
+        if (authenticated)
+          await runInDurableObject(f.org, (_object, state) => {
+            state.storage.sql.exec("UPDATE grants SET body=json_set(body,'$.actions',json('[]'))");
+          });
+        const encoded = encodeURIComponent(JSON.stringify(actor));
+        const path = surface === "upgrade" ? "/api/stream" : surface === "mcp" ? "/mcp" : "/api/updates";
+        const before = await effects(f);
+        const response = await nativeFetch(
+          `/r/${f.repo}${path}${surface === "query" ? `?actor=${encoded}&kind=integration` : ""}`,
+          authenticated ? f.credential : undefined,
+          {
+            method: surface === "upgrade" ? "GET" : "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(surface === "headers"
+                ? { Authorization: `Bearer ${JSON.stringify(actor)}`, "X-Switchboard-Actor": JSON.stringify(actor) }
+                : {}),
+              ...(surface === "upgrade" ? { Upgrade: "websocket", "X-Switchboard-Actor": JSON.stringify(actor) } : {}),
+            },
+            ...(surface === "upgrade"
+              ? {}
+              : {
+                  body: JSON.stringify(
+                    surface === "mcp"
+                      ? {
+                          jsonrpc: "2.0",
+                          id: 1,
+                          method: "tools/call",
+                          params: { name: "channel", arguments: { actor } },
+                        }
+                      : { actor, text: "forged integration effect" },
+                  ),
+                }),
+          },
+        );
+        expect([401, 403, 404]).toContain(response.status);
+        const body = await response.text();
+        expect(body).not.toContain(f.targetId);
+        expect(body).not.toContain(f.executionId);
+        expect(body).not.toContain("forged integration effect");
+        expect(await effects(f)).toEqual(before);
+      });
+  it("rejects forged integration WebSocket frames before parsing or dispatch", async () => {
+    const f = await queryExecutionFixture();
+    const before = await effects(f);
+    await runInDurableObject(f.channel, (channel) => {
+      let closed = false;
+      const socket = {
+        close: () => {
+          closed = true;
+        },
+        send: () => {
+          throw new Error("unauthorized bytes");
+        },
+      } as unknown as WebSocket;
+      channel.webSocketMessage(
+        socket,
+        JSON.stringify({ type: "hook", actor: forged(f), event: { type: "tool.call" } }),
+      );
+      expect(closed).toBe(true);
+    });
+    expect(await effects(f)).toEqual(before);
+  });
+  for (const method of ["authorizeChannelRead", "issueMutationPermit"] as const)
+    it(`rejects forged integration actors in direct ${method} RPCs without permit or content effects`, async () => {
+      const f = await queryExecutionFixture();
+      const before = await effects(f);
+      const input = {
+        actor: forged(f),
+        generation: 1,
+        requestId: "forged-integration",
+        action: method === "authorizeChannelRead" ? "workspace.read" : "task.update",
+        resource: {
+          kind: "workspace" as const,
+          organizationId: f.organizationId,
+          id: f.workspaceId,
+          channel: f.repo,
+          targetId: "1",
+          operation: "github.mirror",
+        },
+      };
+      // Deliberately cross the runtime RPC boundary with an invalid wire actor.
+      const response = await f.org[method](input as unknown as import("../src/organization").ChannelAuthorization);
+      expect(response.ok).toBe(false);
+      expect(JSON.stringify(response)).not.toContain(f.executionId);
+      await runInDurableObject(f.org, (_object, state) => {
+        expect(
+          state.storage.sql
+            .exec("SELECT * FROM mutation_permits WHERE json_extract(body,'$.requestId')='forged-integration'")
+            .toArray(),
+        ).toEqual([]);
+      });
+      expect(await effects(f)).toEqual(before);
+    });
+});

@@ -376,3 +376,151 @@ describe("managed agent controls", () => {
     });
   });
 });
+
+// B3b carry-forward B2R-1: additions only; retain every prior assertion.
+describe("B2 review real-handler denial matrix", () => {
+  const executionDenials = [
+    "non_member",
+    "foreign_organization",
+    "foreign_workspace",
+    "revoked_execution",
+    "expired_execution",
+    "wrong_generation",
+    "insufficient_role",
+    "insufficient_scope",
+  ];
+  const personDenials = [
+    "non_member",
+    "foreign_organization",
+    "foreign_workspace",
+    "wrong_generation",
+    "insufficient_role",
+    "insufficient_scope",
+    "expired_session",
+  ];
+  const operations = [
+    { suffix: "heartbeat", body: { presence: "live" }, human: false, method: "POST" },
+    { suffix: "end", body: { detail: "done" }, human: false, method: "POST" },
+    { suffix: "proxy-mode", body: { mode: "raw" }, human: true, method: "POST" },
+    { suffix: "nickname", body: { nickname: "changed" }, human: true, method: "POST" },
+    { suffix: "model", body: { model: "new-model", effort: "high" }, human: false, method: "POST" },
+    { suffix: "role", body: { role: "lead" }, human: true, method: "PUT" },
+    { suffix: "role", body: {}, human: true, method: "DELETE" },
+  ];
+  for (const op of operations)
+    for (const denial of op.human ? personDenials : executionDenials)
+      it(`denies ${op.method} ${op.suffix} for ${denial} without mutation or roster bytes`, async () => {
+        const { denyB2 } = await import("./managed-b2a-cases");
+        const { signNativeSession } = await import("../src/session");
+        const { M1_SECRET, M1_ORIGIN } = await import("./m1-helpers");
+        const f = await queryExecutionFixture();
+        // Remove the fixture's separate Organization-admin entitlement so the
+        // Workspace role under test is the authority actually exercised.
+        await runInDurableObject(f.org, (_object, state) => {
+          const aggregate = JSON.parse(
+            state.storage.sql.exec<{ body: string }>("SELECT body FROM aggregate WHERE id=1").one().body,
+          );
+          aggregate.members[f.actor.personId].role = "member";
+          state.storage.sql.exec("UPDATE aggregate SET body=? WHERE id=1", JSON.stringify(aggregate));
+        });
+        await denyB2(f, denial, op.human);
+        const snapshot = () =>
+          runInDurableObject(f.channel, (_object, state) => ({
+            agents: state.storage.sql.exec("SELECT * FROM agents").toArray(),
+            associations: state.storage.sql.exec("SELECT * FROM m1_agent_executions").toArray(),
+            events: state.storage.sql.exec("SELECT * FROM events").toArray(),
+            persons: state.storage.sql.exec("SELECT * FROM persons").toArray(),
+          }));
+        const before = await snapshot();
+        const token =
+          denial === "expired_session"
+            ? await signNativeSession(M1_SECRET, M1_ORIGIN, f.actor, "alice", 0)
+            : op.human
+              ? f.token
+              : f.credential;
+        const response = await f.channel.managedRequest(
+          new Request(`${M1_ORIGIN}/r/${f.repo}/api/agents/${encodeURIComponent(f.targetId)}/${op.suffix}`, {
+            method: op.method,
+            headers: { Authorization: `Bearer ${token}` },
+            body: JSON.stringify(op.body),
+          }),
+          f.repo,
+        );
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ ok: false, reason: "resource_denied" });
+        expect(await snapshot()).toEqual(before);
+      });
+});
+
+it("denies heartbeat when generation changes during the final commit-permit await", async () => {
+  const { env } = await import("cloudflare:test");
+  const { vi } = await import("vitest");
+  const f = await queryExecutionFixture();
+  await runInDurableObject(f.channel, async (channel, state) => {
+    const originalEnv = (channel as unknown as { env: Env }).env;
+    const before = state.storage.sql.exec("SELECT * FROM agents").toArray();
+    const events = state.storage.sql.exec("SELECT * FROM events").toArray();
+    let issued = false;
+    Object.assign(channel, {
+      env: {
+        ...originalEnv,
+        ORGANIZATION: {
+          getByName: () => ({
+            verifyExecution: (token: string) => env.ORGANIZATION.getByName(f.organizationId).verifyExecution(token),
+            issueMutationPermit: async (input: import("../src/organization").ChannelAuthorization) => {
+              const result = await env.ORGANIZATION.getByName(f.organizationId).issueMutationPermit(input);
+              expect(result.ok).toBe(true);
+              issued = true;
+              Object.assign(channel, { binding: { ...channel.bindingState(), generation: 2 } });
+              return result;
+            },
+          }),
+        },
+      },
+    });
+    try {
+      const response = await channel.managedRequest(
+        b2Request(f, `/api/agents/${encodeURIComponent(f.targetId)}/heartbeat`, { presence: "live" }),
+        f.repo,
+      );
+      expect(issued).toBe(true);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ ok: false, reason: "resource_denied" });
+      expect(state.storage.sql.exec("SELECT * FROM agents").toArray()).toEqual(before);
+      expect(state.storage.sql.exec("SELECT * FROM events").toArray()).toEqual(events);
+    } finally {
+      Object.assign(channel, { env: originalEnv });
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+for (const method of ["PUT", "DELETE"])
+  for (const role of ["contributor", "viewer"])
+    it(`denies ${method} role from an owning ${role} without roster changes`, async () => {
+      const f = await queryExecutionFixture();
+      await runInDurableObject(f.org, (_object, state) => {
+        const aggregate = JSON.parse(
+          state.storage.sql.exec<{ body: string }>("SELECT body FROM aggregate WHERE id=1").one().body,
+        );
+        aggregate.members[f.actor.personId].role = "member";
+        aggregate.workspaceMembers[f.workspaceId][f.actor.personId].role = role;
+        state.storage.sql.exec("UPDATE aggregate SET body=? WHERE id=1", JSON.stringify(aggregate));
+      });
+      const before = await runInDurableObject(f.channel, (_object, state) =>
+        state.storage.sql.exec("SELECT * FROM agents").toArray(),
+      );
+      const response = await f.channel.managedRequest(
+        new Request(b2Request(f, `/api/agents/${encodeURIComponent(f.targetId)}/role`, { role: "lead" }, true), {
+          method,
+        }),
+        f.repo,
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ ok: false, reason: "resource_denied" });
+      expect(
+        await runInDurableObject(f.channel, (_object, state) =>
+          state.storage.sql.exec("SELECT * FROM agents").toArray(),
+        ),
+      ).toEqual(before);
+    });

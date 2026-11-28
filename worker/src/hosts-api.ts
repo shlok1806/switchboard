@@ -42,6 +42,7 @@ import type { Caller } from "./claims";
 import { fail, json, readJson } from "./http";
 
 export type HostRoute =
+  | { kind: "reservation"; id: string; descriptor: boolean }
   | { kind: "list" }
   | { kind: "register" }
   | { kind: "remove"; name: string }
@@ -51,12 +52,19 @@ export type HostRoute =
   | { kind: "pause"; id: AgentId }
   | { kind: "resume"; id: AgentId };
 
+const RESERVATION = /^\/api\/spawn-reservations\/([A-Za-z0-9-]{1,128})(\/descriptor)?$/;
+
 const CONTROL = /^\/api\/agents\/([^/]+)\/(stop|pause|resume)$/;
 const HOST = /^\/api\/hosts\/([^/]+)$/;
 const ALLOW = /^\/api\/hosts\/([^/]+)\/allow$/;
 
 /** Returns the Host route a request is for, or null when it is not one. */
 export function matchHostRoute(method: string, pathname: string): HostRoute | null {
+  const reservation = RESERVATION.exec(pathname);
+  if (reservation?.[1])
+    return method === "GET" || (method === "DELETE" && !reservation[2])
+      ? { kind: "reservation", id: reservation[1], descriptor: !!reservation[2] }
+      : null;
   if (pathname === "/api/hosts") {
     if (method === "GET") return { kind: "list" };
     if (method === "POST") return { kind: "register" };
@@ -170,6 +178,10 @@ export async function handleHostRoute(
 ): Promise<Response> {
   const { person } = caller;
   switch (route.kind) {
+    // Managed dispatch handles these before legacy routing. Never expose the new
+    // Organization-only surface on an unlinked Channel or via a bare legacy RPC.
+    case "reservation":
+      return fail(404, "Not found.");
     case "list":
       return json<HostsResponse>(await channel.listHosts());
     case "register": {

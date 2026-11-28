@@ -1144,6 +1144,8 @@ export class Channel extends DurableObject<Env> {
           return association?.active === 1 && association.executionId === check.targetExecutionId;
         });
       const enforcement = managedEnforcement({ current, authorize: (check) => org.authorizeChannelRead(check) });
+      if (["host.spawn.status", "host.spawn.descriptor", "host.spawn.cancel"].includes(route.operation))
+        return await this.#managedSpawnReservation(request, input, current);
       if (route.operation.startsWith("langfuse.")) return await this.#managedLangfuse(request, input, current);
       if (route.mode === "write") return await this.#managedWrite(request, path, input, current);
       const queryId = managedQueryId(route.operation);
@@ -1572,6 +1574,18 @@ export class Channel extends DurableObject<Env> {
           );
         },
       }).read(input, async () => {
+        if (route.operation === "host.list") {
+          // Advisory metadata is never ownership evidence. Shared discovery exposes
+          // only this allowlist; roots, allow entries and trust configuration stay private.
+          return {
+            hosts: this.hosts.list().map((host) => ({
+              id: host.id,
+              person: host.person,
+              name: host.name,
+              live: host.live,
+            })),
+          };
+        }
         if (path === "/api/relay") return { relay: relaySettings(this.env) };
         if (route.operation === "skill-files.read") {
           // Parsing and bytes stay behind initial authorization. The local Skills
@@ -1722,6 +1736,120 @@ export class Channel extends DurableObject<Env> {
       if (error instanceof ManagedReadFailure) return managedError(error.status, "resource_denied");
       return managedError(503, "authority_unavailable");
     }
+  }
+
+  /** Inactive precursor only; dispatch requires the separate fenced transport. */
+  async #managedSpawnReserve(
+    request: Request,
+    body: Record<string, unknown>,
+    input: ChannelAuthorization,
+    current: () => boolean,
+  ): Promise<Response> {
+    if ("token" in input.actor || input.actor.kind !== "person") throw new ManagedReadFailure(404);
+    const org = this.env.ORGANIZATION.getByName(input.resource.organizationId);
+    const admission = await authorityRequest(
+      async () =>
+        await org.authorizeChannelRead({
+          ...input,
+          resource: { ...input.resource, operation: "agent.register", targetId: "agents" },
+        }),
+    );
+    if (!current()) throw new ManagedReadFailure(404);
+    if (!admission.ok) throw new ManagedReadFailure(admission.status === 503 ? 503 : 404);
+    const key = request.headers.get("Idempotency-Key");
+    if (!key || new TextEncoder().encode(key).length > 128) return managedError(400, "invalid_spawn");
+    if (body.reservationId !== undefined) return managedError(503, "managed_transport_unavailable");
+    if (typeof body.host !== "string" || !body.host) return managedError(400, "invalid_spawn");
+    const credential = request.headers.get("Authorization")?.slice(7).trim() ?? readCookie(request, SESSION_COOKIE);
+    const encoded = credential?.split(".")[1];
+    if (!encoded) throw new ManagedReadFailure(404);
+    const expiry = JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/"))).exp;
+    if (!Number.isSafeInteger(expiry)) throw new ManagedReadFailure(404);
+    const actor = await authorityRequest(() => readNativeActor(request, new URL(request.url), this.env));
+    if (!actor || actor.personId !== input.actor.personId || actor.githubId !== input.actor.githubId || !current())
+      throw new ManagedReadFailure(404);
+    const reserved = await authorityRequest(
+      async () =>
+        await org.reserveHostSpawn(
+          {
+            ...input,
+            actor,
+            credentialExpiresAt: expiry * 1000,
+            resource: { ...input.resource, hostId: body.host as string, targetId: body.host as string },
+          },
+          body,
+          key,
+        ),
+    );
+    if (!current()) throw new ManagedReadFailure(404);
+    if (!reserved.ok) return managedError(reserved.status, reserved.reason);
+    // Creation does not authorize releasing the correlation IDs. Reauthenticate
+    // after the write await, then resolve current participant authority separately.
+    const releaseActor = await authorityRequest(() => readNativeActor(request, new URL(request.url), this.env));
+    if (
+      !releaseActor ||
+      releaseActor.personId !== actor.personId ||
+      releaseActor.githubId !== actor.githubId ||
+      !current()
+    )
+      throw new ManagedReadFailure(404);
+    const released = await authorityRequest(
+      async () =>
+        await org.hostSpawnReservation({
+          ...input,
+          actor: releaseActor,
+          action: "workspace.read",
+          credentialExpiresAt: expiry * 1000,
+          resource: { ...input.resource, operation: "host.spawn.status", targetId: reserved.value.reservationId },
+        }),
+    );
+    if (!current()) throw new ManagedReadFailure(404);
+    if (!released.ok) throw new ManagedReadFailure(released.status === 503 ? 503 : 404);
+    return Response.json(
+      { ok: true, ...reserved.value, state: released.value.state },
+      {
+        status: 202,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
+  }
+
+  /** Reservation IDs are correlation only. Resolve owner/participant facts in
+   * Organization, then reauthenticate and recheck reads before releasing bytes. */
+  async #managedSpawnReservation(
+    request: Request,
+    input: ChannelAuthorization,
+    current: () => boolean,
+  ): Promise<Response> {
+    if ("token" in input.actor || input.actor.kind !== "person") throw new ManagedReadFailure(404);
+    const credential = request.headers.get("Authorization")?.slice(7).trim() ?? readCookie(request, SESSION_COOKIE);
+    const encoded = credential?.split(".")[1];
+    if (!encoded) throw new ManagedReadFailure(404);
+    const expiry = JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/"))).exp;
+    if (!Number.isSafeInteger(expiry)) throw new ManagedReadFailure(404);
+    input = { ...input, credentialExpiresAt: expiry * 1000 };
+    const org = this.env.ORGANIZATION.getByName(input.resource.organizationId);
+    const resolve = async (check: ChannelAuthorization) => {
+      const actor = await authorityRequest(() => readNativeActor(request, new URL(request.url), this.env));
+      if (
+        !actor ||
+        "token" in check.actor ||
+        actor.personId !== check.actor.personId ||
+        actor.githubId !== check.actor.githubId ||
+        !current()
+      )
+        throw new ManagedReadFailure(404);
+      return org.hostSpawnReservation({ ...check, actor });
+    };
+    const enforcement = managedEnforcement({ current, authorize: resolve });
+    const result = await enforcement.check(input);
+    if (!result.ok) return managedError(result.status, "resource_denied");
+    if (input.resource.operation === "host.spawn.cancel")
+      return Response.json({ ok: true, ...result.value }, { headers: { "Cache-Control": "no-store" } });
+    const released = await enforcement.check(input);
+    if (!released.ok) return managedError(released.status, "resource_denied");
+    // Return only the freshly authorized projection, never the earlier result.
+    return Response.json({ ok: true, ...released.value }, { headers: { "Cache-Control": "no-store" } });
   }
 
   /** DD-2: explicit owner-driven migration; the journal stores identifiers, never credentials.
@@ -1921,6 +2049,7 @@ export class Channel extends DurableObject<Env> {
   ): Promise<Response> {
     const body = await readJson(request);
     if (!current()) throw new ManagedReadFailure(404);
+    if (path === "/api/agents/spawn") return this.#managedSpawnReserve(request, body, input, current);
     if (path === "/api/directives") {
       if (!isAgentId(body.to)) return managedError(400, "invalid_target");
       input = {

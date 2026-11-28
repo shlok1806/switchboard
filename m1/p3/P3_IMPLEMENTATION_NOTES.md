@@ -2062,3 +2062,254 @@ No new design decision or escalation. DD-2 is implemented as explicitly selected
 - Thirteenth failure: PUT after project-verification revocation expected 404 but received 200 (`worker/test/managed-settings.test.ts:286`, `:296`). Same root cause: its callback removes Workspace membership (`worker/test/managed-settings.test.ts:289`), leaving Organization-owner configuration authority intact.
 - Fix for all 13: after execution setup, the settings-local fixture now makes the actor an active Organization member while retaining its existing Workspace-manager membership (`worker/test/managed-settings.test.ts:28`). This exercises actual Workspace revocation and role denial, while positive requests retain manager authority through `worker/src/policy.ts:300`. No production code, assertion, shared fixture, baseline test, timeout or configuration changed. No legacy-path latency introduced.
 - Validation with prescribed Node 22 PATH: worker `npm run typecheck` **passed, exit 0**; worker `npm run lint` **passed, exit 0**, 256 files; `git diff --check` **passed, exit 0**. Targeted `npx vitest run test/managed-settings.test.ts test/managed-skill-writes.test.ts` **attempted, exit 1 at startup**: EROFS writing shared `worker/node_modules/.vite-temp`. **Zero runtime tests executed locally**; manager runtime rerun required. Full worker and CLI suites not run locally. No escalations or design changes.
+
+## B3b
+
+Historical entries below describe earlier partial attempts. R19 and `m1/p3/reviews/B3B_DESIGN_RECHECK_1.md:1` resolve the consent blocker; R20 resolves the transport scope blocker by moving the dependent operations to B4. Earlier Remaining lists are historical and superseded by the R20 completion entry below. No owner decision is pending for part 1.
+
+### RESOLVED BY OWNER RULING R19 — foreign Host spawn consent before an execution exists
+
+**Hard blocker: pre-execution Host consent target/provenance.** B3b is not complete. The batch rule explicitly requires stopping for an architectural trust-boundary problem and recording options instead of accumulating patches. No production route was opened, and no `B3b_DONE.md` is written.
+
+Evidence:
+
+- The batch requires both own and explicitly consented foreign Host spawn, fresh exact Host/action/recipient/expiry consent, and no native ownership inferred from an advisory login (`m1/p3/P3_BATCH_PLAN.md:88`, `:92`, `:96`, `:152`). Command frames are explicitly reserved for B4 (`m1/p3/P3_BATCH_PLAN.md:152`). Keeping frames closed alone does not settle what authority can create a valid spawn intent.
+- Current consent targets are **already active executions**, selected by execution ID or legacy AgentId (`worker/src/organization.ts:862`, `consentTarget`). START is absent from the consent allowlist (`worker/src/organization.ts:909`, `mutateConsent`). `terminal_control` consent requires an existing target plus verified Host enrollment (`worker/src/organization.ts:912`, `:928`). DD-1 resolves keyboard/approval control; it does not define pre-execution Host spawn consent or permit a read consent to stand in for machine control.
+- Verified Host enrollment is created only by completed registration and pins execution ownership to native registration ownership (`worker/src/registration-enrollments.ts:65`, `complete`, especially `:69`, `:78`). Active Host-local proof checks current execution plus completed reservation (`worker/src/organization.ts:1074`, `activeHostEnrollment`). An advisory Host row is deliberately not such proof.
+- The existing spawn algorithm starts from a Host reference and request fields before the wrapper/execution registers (`worker/src/hosts.ts:401`, `spawn`). There is no already enrolled new execution against which to issue the required foreign-owner consent. Reusing an unrelated hosted execution, substituting its owner, broad `allowChannel`, or synthesizing a caller-provided execution/owner would silently change the trust boundary.
+
+Options for owner/reviewer resolution (both keep decide as the sole decision point, exact Organization permits, CLI limits and B4 transport guards):
+
+1. **Reserve execution/intent before spawn.** Organization allocates a non-active execution/intent bound to verified Host owner, requester, exact Host/request fingerprint and expiry. Host owner consents to this immutable target. Completion activates only the matching reservation; cancellation/expiry cannot authorize another spawn. This extends registration/consent lifecycle, and requires explicitly defining Host owner versus execution owner for foreign hosting.
+2. **Consent to an exact spawn request.** Organization binds owner consent to an immutable request ID/fingerprint (Host, requester, CLI, cwd/mode, predecessor and expiry) before an execution exists. Registration completion transfers only that exact consent to the resulting execution. This needs an explicit new consent resource shape and completion/recovery binding; it must not be implemented by treating a made-up AgentId as an enrolled execution.
+
+Recommendation: option 1, so the target exists in Organization authority before any machine-control intent. Neither option requires new policy action vocabulary or a new binding, but choosing target identity and ownership semantics is a design decision rather than a declarative route-matcher addition. Decision requested using the user-input tool; no answer or approval inferred from elapsed time.
+
+### Gate-able subset completed: B2 review carry-forward and closed Host regressions
+
+- **B2R-1 additions**: `worker/test/managed-agent-controls.test.ts:381` adds `it("denies ${op.method} ${op.suffix} for ${denial} without mutation or roster bytes")`. Real heartbeat/end/model HTTP handlers cover nonmember, foreign Organization/Workspace, revoked AND expired execution, wrong generation, insufficient role/scope. Proxy-mode/nickname and role PUT/DELETE cover foreign binding, role/scope and expired native sessions. Fixture demotes the independent Organization-admin entitlement before testing Workspace-role denial; this follows the B3a fixture correction rather than changing policy. Snapshots compare agents, execution associations, Events and Persons; response equals the denial object exactly.
+- `worker/test/managed-agent-controls.test.ts:455`: `it("denies heartbeat when generation changes during the final commit-permit await")` obtains a successful real Organization permit, changes Channel generation before receipt installation, then asserts 404 and unchanged agents/Events. `:500`: `it("denies ${method} role from an owning ${role} without roster changes")` explicitly tests both contributor and viewer native owners for PUT and DELETE. Existing B2 positive tests/assertions retained.
+- **B2R-2 additions**: `worker/test/managed-integration-actors.test.ts:300` adds external header/body/query/WS-upgrade/MCP injection tests both without a credential and with an authenticated execution whose grant has no actions. `:359` exercises the actual Channel WebSocket frame handler with a forged integration actor and asserts close without send/effects. `:381` calls real `authorizeChannelRead` and `issueMutationPermit` RPCs with an invalid integration wire actor, asserting denied and no matching permit. Tests compare Channel Task/Agent/Event snapshots and reject private result bytes. No production integration actor construction changed.
+- **B2R-3 done**: removed the stale `XFIX1 correction` paragraph formerly at `m1/p3/P3_ROUTE_INVENTORY.md:90`. Existing IMPLEMENTED H20/H24 rows remain unchanged. B2R-4 is manager-only.
+- `worker/test/managed-host-authority.test.ts:11` adds `it("keeps ${method} ${path} closed even for an administrator with an advisory broad Host allow")` over all eight H36 HTTP variants. Actual managed handlers return only the denial object, with unchanged Host/spawn/resume/Agent/Event state. `:53` adds `it("cannot issue ${action} consent for a foreign Host spawn without an existing execution target")`, exercising real Organization consent issuance for START and terminal_control and asserting no consent row. These are closed-boundary regressions, not positive admission coverage or a claim B3b is implemented.
+- Inventory H36 retains BLOCKED and now records this specific design blocker and the new real-handler denial tests (`m1/p3/P3_ROUTE_INVENTORY.md:102`). C18 remains DENIED; no later B4 operation opened. Production files, CLI adapters/Host behavior, storage/config/bindings and unlinked hot paths are unchanged.
+
+### D5 / Incompatible existing expectations
+
+None. All prior test assertions retained; the two modified Package-3-added test files have additions only. No baseline `0bfb31f` test changed. R16 file untouched. No D5 deferral expectation flipped, no timeout/config/package change. No new credentials, hashes or codes stored by production code.
+
+### Validation
+
+- Prescribed Node 22 PATH: worker `npm run typecheck` **passed (exit 0)**; worker `npm run lint` **passed (exit 0; 257 files)**. Biome formatted only the three task-owned test files.
+- `git diff --check` **passed (exit 0)**. Runtime tests: **not run**, per explicit B-batch sandbox mechanics; manager owns all vitest/runtime gates. New tests have not been observed passing. Full worker/CLI/dashboard gates: not run locally.
+
+### Remaining
+
+**RESOLVED BY OWNER RULING R19 as above** blocks full B3b Host admission/intent implementation. Host list/register/remove/allow/spawn/stop/pause/resume remain closed; no claim that the B3b production acceptance criteria are met. Complete those families, their positive/full negative/owner/local-ceiling matrices, permits, native Host ownership and consent/result preparation once the pre-execution consent/ownership protocol is selected. No pending DD-2 item; this is a separate Host lifecycle target decision. B2R-1/B2R-2 tests are written but require manager runtime validation; B2R-3 is complete. B3b DONE intentionally absent. No production deployment, merge, push, commit or git write performed.
+
+### Continuation audit (2026-11-28)
+
+Preserved all partial work. The repeated task includes DD-1/DD-2 but no selection of the pre-execution consent protocol above. Reconfirmed that `consentTarget` selects only active executions (`worker/src/organization.ts:862`), `mutateConsent` resolves that target before Host-scoped issuance (`worker/src/organization.ts:912`), and verified enrollment completion requires matching native owner/actor identity (`worker/src/registration-enrollments.ts:69`). Host spawn selects a Host before a new execution registers (`worker/src/hosts.ts:401`). No production admission was opened or ownership/consent semantics invented. Requested the explicit reservation-versus-request consent decision using the async input tool; approval is not inferred from silence. The batch rule's named RESOLVED BY OWNER RULING R19 exception still applies. B3b remains incomplete; no DONE file.
+
+Checks executed again with prescribed Node 22 PATH: worker `npm run typecheck` passed (exit 0); worker `npm run lint` passed (exit 0, 257 files, no fixes). Runtime tests not run: explicitly prohibited by the task's sandbox mechanics; manager execution is required. Only this continuation note was added during this audit; pre-existing partial test/inventory edits remain intact.
+
+
+### R19 implementation continuation — reservation and policy foundation
+
+The approved design review returned GO (`m1/p3/reviews/B3B_DESIGN_RECHECK_1.md:1`); the earlier pre-execution consent blocker is resolved. No new owner-level conflict was found. This is partial implementation, not completion of B3b or its first planned Organization-handler gate.
+
+Changes:
+- `worker/src/spawn-reservations.ts:24` (`SpawnReservationIdentity`) and `:77` (`SpawnReservations`) add an Organization-local, lazily constructed, non-authorizing storage primitive. It is not yet instantiated by production handlers. Fixed allowlisted immutable fields include the target principal, exact Host provenance, requester, descriptor/fingerprint and reserved execution ID. No Channel schema or legacy hot path is changed.
+- `worker/src/spawn-reservations.ts:118` (`reserve`) bounds fields/descriptor/key, fixes maximum TTL at ten minutes, preserves the original replay record and rejects changed correlation fields. The SQL schema at `:79` adds uniqueness and immutable-identity triggers plus a per-Host in-flight dispatch index. `:175` checks the shared 1,024-record cap after pruning. Fingerprint generation and authority-based TTL caps remain caller obligations, not implemented here.
+- `worker/src/spawn-reservations.ts:197` (`prune`) retains unresolved apply evidence; `:212` (`cancel`) handles only pre-effect cancellation and refuses to describe an in-flight effect as rolled back. Dispatch and registration lifecycle transitions are not implemented by this primitive yet.
+- `worker/src/policy.ts:42` extends OwnerConsent with operation/fingerprint. `:54` adds trusted authority context without widening PolicyResource's key allowlist. `:248` and `:283` classify Host operations/actions, exclude Host admin bypass, require trusted owner facts for configuration and participant facts for reservation review/cancel. `:365` matches the spawn-specific consent bindings and rejects spawn consent reuse; `:379` retains the private-action early return while requiring Host controls to pass role actions (B3D-7 foundation only). Organization resolution/consent persistence must still supply these fields.
+
+New tests (not runtime-executed):
+- `worker/test/managed-spawn-reservations.test.ts:34`: `it("keeps an inactive immutable record and replays without renewing expiry or identifiers")`.
+- Same file `:61`: `it("rejects expired, oversized and unknown fields without inserting rows")`.
+- Same file `:80`: `it("cancels idempotently without resurrection and prunes only resolved records")`.
+- Same file `:104`: `it("serializes dispatch on one Host while permitting multiple consent-wait reservations")`.
+- `worker/test/managed-host-policy.test.ts:68`: `it("requires START role as well as exact reservation consent even for admins")`.
+- Same file `:82`: `it("rejects every substituted consent binding and does not reuse spawn consent for control")`.
+- Same file `:112`: `it("limits reservation status/cancel to participants and descriptor to the owner")`.
+- Same file `:132`: `it("requires immutable owner facts for configuration and denies advisory-only removal")`.
+These are explicitly storage/policy tests, not substitutes for required real HTTP/registration-handler coverage.
+
+Validation actually observed (Node 22): worker `npm run typecheck` passed, exit 0; worker `npm run lint` passed, exit 0, 260 files; `git diff --check` passed. Initial Biome invocation from repository root failed on nested configuration; invoking from worker succeeded. Initial lint reported import ordering; task-owned files were corrected and lint rerun successfully. Runtime tests not run: explicitly prohibited by coordinator sandbox mechanics; manager must execute them. No existing test expectation changed in this continuation; R16 file untouched. B2R-1/B2R-2/B2R-3 carried-forward edits preserved.
+
+#### Remaining
+
+No current design blocker. Still required: canonical descriptor/fingerprint generation; Organization reserve/status/descriptor/cancel and consent issue/delete handlers with live principal/provenance/session TTL checks; exact permits, dispatch prepare/confirm/send/abort reconciliation; H36 facade/router and metadata/local intent hooks; registration-reservation linkage and live TXN-2 spawn recheck; complete positive/negative/race/recovery real-handler tests and D5 ledger for deliberately opened families. B4 authenticated transport/CLI lease work remains a separate dependency and must stay closed. H36 is not opened by this continuation. B3b is incomplete; `B3b_DONE.md` is intentionally absent. Pending owner decisions: none (DD-1/DD-2/R19 are resolved).
+
+### R19 continuation — Organization precursor handlers (approved build stage 1)
+
+Continues the three-run build sizing in `m1/p3/P3_B3B_RESERVATION_DESIGN.md:295`; no restart or new owner decision. This continuation adds the Organization precursor handlers; it does **not** complete B3b. B2R-1/B2R-2 additions and B2R-3 correction remain preserved. H36 HTTP routes remain blocked (`worker/src/managed-channel.ts:13`, `:136`); inventory H36 now distinguishes implemented Organization precursors from missing HTTP/dispatch/registration wiring (`m1/p3/P3_ROUTE_INVENTORY.md:102`). No DONE file.
+
+Changes and boundaries:
+
+- `worker/src/spawn-descriptor.ts:28` (`canonicalSpawnDescriptor`) constructs a versioned fixed-order allowlisted descriptor. It normalizes cwd using the existing shared helper, freezes principal/Host/owner/provenance/requester/generation and launch fields, retains exact brief bytes and explicit null/default values, rejects unknown/malformed/oversized input, and rejects an unpaired predecessor. `:105` (`spawnFingerprint`) computes SHA-256 correlation. Lead entries remain null because Host operations remain Person-only (`worker/src/policy.ts:180`). This correlation is never a credential digest.
+- `worker/src/organization.ts:1393` (`hostOwner`), `:1410` (`spawnRecord`), `:1423` (`hostContext`) resolve immutable Organization owner and reservation facts into trusted PolicyContext. A reservation uses its exact original completed enrollment attachment, with current execution/member/grant checks from `activeHostEnrollment` (`worker/src/organization.ts:1310`). Request owner/Host identifiers are only equality checks against trusted evidence. Config owner rows survive ended attachments; advisory-only metadata supplies no owner. Bootstrap is **not yet opened**.
+- `worker/src/organization.ts:1470` (`reserveHostSpawn`) calls the existing `channelDecision` and `decide` boundary for requester START and verified Host-owner START, checks both Persons manage the same live principal, caps expiry by session and grant, hashes the descriptor, then rechecks binding/provenance/authority/revision after that await before a synchronous Organization-only reserve/audit transaction. It creates no execution, credential, Channel/Host command or shared registration effect. Exact replay returns non-secret IDs/state/expiry; changed descriptor conflicts. Continuation `from` currently denies pending both-recipient handoff integration (`worker/src/organization.ts:1556`); it must not silently become an ordinary fresh spawn.
+- `worker/src/organization.ts:1650` (`hostSpawnReservation`) provides participant status/cancel and owner-only descriptor via the same central decision. It requires a live session deadline, rechecks current binding and exact provenance, and projects/commits without an intervening await. A state-changing pre-dispatch cancel removes its consent, advances revision, uses the existing save/invalidation mechanism and audits; terminal retries do not repeat authority mutations. Effect-bearing cancellation remains closed until dispatch reconciliation is integrated.
+- `worker/src/organization.ts:867` (`mutateSpawnConsent`) extends the existing consent transaction with a reservation discriminator. Issuance decides workspace.read/consent.issue using trusted Host-owner and active memberships; separately checks current requester START, both principal managers and effective grant. It binds operation, reservation, reserved execution, Host, fingerprint, recipient, provenance, owner and expiry, writes consent/state/audit atomically and does not launch anything. Removal resolves persisted reservation evidence without an active new execution, checks owner and revision, cancels pending work and invalidates prior receipts through save. `:1113` retains only consent-ID correlation for a lost DELETE response; retries recheck owner policy and cannot recreate consent.
+- `worker/src/spawn-reservations.ts:149` prunes before replay lookup, so expired precursor replay observes terminal state; `:213` (`consent`) adds a bounded pre-effect state transition that cannot replace an existing consent or resurrect terminal/expired work. No new Channel schema or constructor/hot-path work.
+- `worker/src/organization.ts:2667` allows exact workspace.read/host.spawn.cancel Channel receipts through the existing permit action attenuation, as required by B3D-7. Future local intent cancellation must consume that permit at its commit. Dispatch itself deliberately still denies at `worker/src/organization.ts:1459`: neither an inactive precursor nor consent bypasses the missing prepare/confirm/send protocol. This is temporary integration gating, not a permanent deferral.
+
+New tests, written but **not executed**:
+
+- `worker/test/managed-spawn-descriptor.test.ts:25`: `it("normalizes cwd and explicit defaults while preserving exact brief bytes")`; `:52`: `it("rejects unknown, malformed and unpaired predecessor fields before serialization")`.
+- `worker/test/managed-spawn-authority.test.ts:87`: `it("reserves own/foreign Host work without shared or execution effects and replays no secrets")`. Uses real verified-handoff enrollment (`worker/test/managed-verified-registration.ts:10`) and Organization handlers; snapshots Agent/Person/Task/Event/spawn/resume/execution/credential/enrollment tables; checks exact TTL, principal/ownership, replay conflicts and audit redaction.
+- Same file `:136`: `it("denies reserve for ${denial} with no effect or reservation identifiers")` covers nonmember, foreign Organization/Workspace, wrong generation, viewer/contributor, expired native session, valid/revoked/expired execution actor, empty effective scope, owner principal-management failure and revoked enrollment provenance. Denied requests must not even create the precursor table.
+- Same file `:195`: `it("denies ${operation} for ${denial} without bytes or mutation")` covers real status/descriptor/cancel handlers with nonmember, foreign Organization/Workspace, wrong generation, expired session, execution actor, foreign admin participant and invalid role. No IDs/descriptor/count/cursor bytes; unchanged precursor/shared tables.
+- Same file `:243`: `it("fails closed at the bounded precursor cap without creating execution or Channel effects")` asserts 503 and 1,024-row cap.
+- Same file `:269`: `it("admits owner-only descriptor review and participant cancel without requiring a manager owner")` preserves foreign requester descriptor denial while testing viewer-owner review/cancel.
+- Same file `:299`: `it("issues exact owner consent before any execution exists and revokes it by reservation target")` proves consented state with no shared/credential effect, dispatch permit still denied, and idempotent DELETE after row deletion.
+- Same file `:378`: `it("rejects substituted reservation consent ${substitution} without mutation")` covers nonowner/admin issuer, inactive owner, different Host/reservation/execution/fingerprint/recipient, expired consent and screen-for-control substitution.
+
+D5 / Incompatible existing expectations: **none in this continuation**. No prior assertion flipped, deleted or loosened. Read-only baseline intersection guard reported `Baseline test files modified in working diff: []`; R16 file untouched. No config/dependency/timeout/adapters or binding changes. No credential-file access, network, git writes, deployment or runtime suite invocation.
+
+Commands actually observed (prescribed Node 22 PATH): worker `npm run typecheck` **passed, exit 0**; worker `npm run lint` **passed, exit 0, 263 files**; `git diff --check` **passed, exit 0**. Task-owned new files were formatted from worker with Biome. An initial editing command used worker-prefixed paths while already in worker and failed before writing those files; it was rerun from the correct directory. Runtime/vitest/CLI/full suites **not run**, per the explicit manager-only runtime gate. These new tests have no observed runtime result.
+
+#### Remaining after Organization precursor continuation
+
+No new owner-level conflict; R19/GO remains in force. Still required for full B3b: H36 shared facade/HTTP routes including unlinked new-path guard and advisory bootstrap; exact dispatch prepare/confirm/send/abort/reconciliation; binding fingerprints into prepared registration/reservations and the live TXN-2 spawn check; requester + receiving-owner predecessor authority and consent expiry; per-family positive/negative/race/recovery HTTP/registration tests and exact D5 ledger. The current deny gate prevents unfenced Host effects while this integration is incomplete. B4 authenticated command transport/local leases remain outside B3b and must stay closed until its own gate. DD-1/DD-2 decisions are resolved; no new decision requested. **B3b incomplete; B3b_DONE.md not written.**
+
+
+### B3b continuation — reservation HTTP review/status/cancellation
+
+Continues the saved Organization precursor implementation; no restart. The R19 design GO remains binding. This is a partial implementation, **not B3b completion**, and no DONE file is written.
+
+Changes (all line references reflect this continuation):
+- `worker/src/managed-channel.ts:18` (`matchReadRoute`), `:144` (`matchWriteRoute`), `:228` (`MANAGED_OPERATIONS`): declarative workspace.read descriptors for reservation status, owner descriptor review and cancellation. The original Host effect routes remain closed.
+- `worker/src/hosts-api.ts:55` (`RESERVATION`), `:62` (`matchHostRoute`), `:183` (`handleHostRoute`): recognize the three exact HTTP paths for Worker routing; legacy dispatch returns 404 without a Channel RPC. No managed storage, credential parsing or await was added on the unlinked dispatch path.
+- `worker/src/channel.ts:1147`, `:1731` (`#managedSpawnReservation`): shared facade entry; native Person authentication on admission and read release, verified credential expiry cap, current binding check after every await, bounded authority RPCs, redacted errors, fresh projection rather than earlier read bytes. Execution actors cannot use these human-only precursor operations. Cancellation performs only the Organization-local pre-dispatch transaction, with no Channel mutation or machine frame.
+- `worker/src/organization.ts:1654` (`hostSpawnReservation`): resolve the stored reservation's Host/owner internally before central policy admission; supplied Host/owner fields cannot manufacture trusted facts. Existing scope/generation/provenance and participant/owner checks still run through channelDecision/decide in the same synchronous transaction.
+- `worker/test/managed-source-inventory.ts:28`: add H36 classification for the new source-discovered Host regex. `worker/test/managed-route-inventory.test.ts:135`: add three new matcher examples; no previous expectation changed.
+
+Tests added in `worker/test/managed-spawn-http.test.ts` (real Channel/Organization handlers, runtime NOT run):
+- `worker/test/managed-spawn-http.test.ts:59`, `it("admits owner ${surface.operation} with exact facade action and target without shared effects")`: each of status/descriptor/cancel, exact facade action/target, minimal non-secret response, unchanged Tasks/Persons/Events.
+- `worker/test/managed-spawn-http.test.ts:84`, `it("denies ${denial} at real ${surface.operation} handler without result bytes or mutation")`: nonmember, foreign Organization/Workspace, wrong generation and invalid role; denial-only body, unchanged shared state and reserved precursor.
+- `worker/test/managed-spawn-http.test.ts:101`, `it("rejects ${denial} execution at human-only ${surface.operation}")`: revoked, expired and scope-less execution actors.
+- `worker/test/managed-spawn-http.test.ts:108`, `it("keeps new ${surface.operation} path unavailable on unlinked legacy dispatch")`: explicit legacy handler 404.
+- `worker/test/managed-spawn-http.test.ts:120`, `it("allows a non-manager Host owner to review or cancel through ${surface.operation}")`: owner demoted to Organization member/Workspace viewer, preserves review/cancel authority.
+- `worker/test/managed-spawn-http.test.ts:135`, `it("fences descriptor release on ${failure}")`: final authority failure =>503 or wrong-generation denial =>404; no descriptor/ID/error marker bytes.
+- `worker/test/managed-spawn-http.test.ts:163`, `it("drops private descriptor bytes when authority is revoked during release")`: revokes Workspace membership during the second Organization invocation; no descriptor response.
+
+D5 ledger / incompatible expectations: **none changed in this continuation**. Three matcher examples and one source-inventory classification are additions only. Baseline tests, the R16-pinned registration file, previous B2R-1/B2R-2 additions and advisory-only Host denial assertions are untouched.
+
+Validation actually observed:
+- `npm run typecheck` in worker: exit 0 (most recent run after handler/test edits).
+- `npm run lint` in worker: first failed on formatting; targeted Biome formatting applied; final rerun exit 0, 264 files checked.
+- One initial targeted Biome command from the repository root failed on nested configuration; rerun from worker succeeded. No configuration edited.
+- `git diff --check`: exit 0 before this documentation update; final check recorded below.
+- Runtime tests: **not run**, per coordinator prohibition; manager runs vitest/workerd gates. Added test assertions are unverified runtime expectations, not claimed successes.
+
+#### Remaining after reservation HTTP continuation
+
+B3b is incomplete. Original H36 list/register/remove/allow/spawn/stop/pause/resume HTTP admission, advisory bootstrap, exact dispatch prepare/confirm/send/abort/reconciliation, registration reservation linkage/fingerprint and live TXN-2 checks, predecessor dual-authority checks, and the complete per-family negative/race/recovery gates still require implementation. No new owner decision is needed. The B4 authenticated Host transport/local-lease dependency remains absent and must not be bypassed to dispatch commands; these new endpoints only review/cancel Organization-local inactive precursors. No claim of complete machine control. DD-1/DD-2/R19 are resolved; no new blocker or escalation invented.
+
+Final documentation-inclusive `git diff --check`: exit 0. `git diff --numstat -- worker/test/managed-registration.test.ts` produced no entries (the R16-pinned file is unchanged relative to HEAD).
+
+
+### B3b continuation — HTTP inactive reservation creation
+
+- `worker/src/managed-channel.ts:144` (`matchWriteRoute`) and `:230` (`MANAGED_OPERATIONS`) map POST spawn to the shared START facade descriptor. `worker/src/channel.ts:2028` routes the managed-only branch to `#managedSpawnReserve` (`:1730`). Unlinked routing and Host command dispatch are untouched by this addition.
+- `worker/src/channel.ts:1730` authenticates native Persons, checks START before malformed-input responses, requires a nonempty <=128-byte Idempotency-Key, reauthenticates before the Organization write, fences generation after awaits and obtains a fresh participant status projection before releasing IDs. Returns 202 inactive state; no Host send or local registration effects. Reservation-ID dispatch returns 503 `managed_transport_unavailable`; it cannot launch via the legacy Hosts path.
+- `worker/src/organization.ts:1500` (`reserveHostSpawn.prepare`) derives immutable owner from Organization Host evidence on each pass instead of requiring an HTTP caller to supply authoritative owner identity. Both pre-hash and synchronous commit policy checks still run; caller hints cannot establish ownership.
+- `worker/test/managed-spawn-http.test.ts:194`: added real-handler tests titled "reserves an inactive exact principal/Host through the real handler without shared effects" (:209); parameterized "denies … spawn before reservation or Channel effects" (:236); human-only execution denial cases; "fences spawn reserve release on …" (:262); "requires a bounded idempotency key before creating a reservation" (:288); "does not dispatch a command using a reservation ID without fenced transport" (:296). They cover exact retry, changed-payload conflict, member/foreign scope/generation/role/scope denials, revoked/expired execution rejection, release denial/outage and unchanged Channel effects. Runtime expectations are unverified.
+
+#### D5 expectation ledger for this continuation
+
+- `worker/test/managed-route-inventory.test.ts:145`: POST `/api/agents/spawn` null descriptor -> `agent.execution.start`, deliberately opening inactive reservation creation only.
+- `worker/test/managed-route-inventory.test.ts:254` and corresponding status/body branches: linked/version-1 bodyless POST spawn 404/resource_denied -> 400/invalid_spawn (required key and descriptor absent). Pending/version-1 and linked/version-2 remain 404 with identical denial assertions. All advisory-only negative assertions in managed-host-authority remain unchanged; the advisory Host cannot reserve a spawn. No baseline test modified, and the R16-pinned managed-registration file was not edited.
+
+#### Validation actually observed
+
+- Worker `npm run typecheck`: first run after edits failed on Durable Object RPC union inference and actor narrowing; fixed via async RPC wrappers and preserving narrowed actor type. Final run exit 0.
+- Targeted `npx biome check --write`: exit 0; formatting only on touched source/test files.
+- Worker `npm run lint`: exit 0, 264 files checked.
+- `git diff --check`: exit 0 before this notes/inventory update; final documentation check follows.
+- `git diff --numstat -- worker/test/managed-registration.test.ts`: no output; pinned file unchanged relative to HEAD.
+- Runtime tests: not run, coordinator expressly prohibits vitest/npm test in this sandbox. No runtime pass claimed. An initial edit command used worker-relative paths from worker cwd and failed with FileNotFoundError before writing; corrected cwd and applied changes.
+
+#### Remaining / external dependency
+
+B3b remains incomplete; no DONE file. **Missing dependency outside B3b scope: B4 authenticated Host command transport, generation/revision leases, local command correlation/deduplication and launch expiry.** No command is dispatched through an unfenced alternative. The approved design permits pending/503 at this boundary, but this is not complete machine control. No new owner decision requested.
+
+Still requiring implementation within B3b: H36 list/register/remove/allow/stop/pause/resume admission; default Host selection and continuation dual-authority; dispatch prepare/confirm/send/abort/reconciliation receipts; registration reserved-execution/fingerprint linkage and TXN-2 live pending-spawn check; full per-family positive/negative/race/recovery gates. Existing B2R-1/B2R-2/B2R-3 additions remain retained, not runtime-verified. DD-1/DD-2/R19 are resolved, not pending. This is a coherent inactive-precursor HTTP addition, not a claim to finish the requested batch.
+
+### B3b continuation — minimal Host discovery
+
+- `worker/src/managed-channel.ts:26`, `matchReadRoute`, and `:231`, `MANAGED_OPERATIONS`: GET Host discovery now uses the shared `host.list` / `workspace.read` facade. `worker/src/channel.ts:1556` uses the existing managed read admission/release checks, native reauthentication and generation predicate; `:1577` constructs only `{id, person, name, live}`. No roots, allow entries, permission mode, timestamps, sessions or trust material are projected. Advisory discovery is not enrollment evidence and opens no control operation. Unlinked dispatch was not changed.
+- `worker/test/managed-host-list.test.ts:31`, `it("releases only allowlisted Host discovery after real handler admission")`; `:51`, `it("denies ${denial} without Host bytes, counts or effects")`; `:70`, `it("withholds prepared Host bytes on ${failure} at final authority await")`: positive exact projection; nonmember, foreign Organization/Workspace, wrong generation, invalid role, revoked/expired execution and insufficient execution scope; denied admission asserts Hosts.list was never called; release denial, binding change and authority outage withhold prepared bytes. These are written tests, not executed runtime evidence.
+
+#### D5 ledger / incompatible existing expectations
+
+Only Package-3-added Host-list deferrals change in this continuation:
+- `worker/test/managed-route-inventory.test.ts:138`: GET `/api/hosts` null action -> `workspace.read`; `:255`–`:276`: linked/version-1 GET Host list 404/denial -> 200/`{hosts:[]}`. Pending/version-1 and linked/version-2 expectations and every other family's assertions are unchanged (formatter indentation only around the new response branch).
+- `worker/test/managed-host-authority.test.ts:9`–`:24`: stale blocked-design description/title -> advisory ownership boundary description/title. `:47`–`:56`: GET Host list only 404/denial -> 200/exact minimal projection. All other advisory-only mutation/control denial assertions, unchanged state assertion and fabricated consent negatives remain. This is the deliberate list-family opening allowed by the approved design's D5 ledger, not permission to control advisory Hosts.
+- Baseline tests, including R16's pinned managed-registration file, were not edited in this continuation. No R17 SafeAgent expectations changed.
+
+#### Validation observed
+
+- Worker `npm run typecheck`: passed (tsc for Worker and scripts).
+- Worker `npm run lint`: passed, 265 files; first lint reported formatting in the added inventory branch, corrected with Biome on that Package-3-added file, then passed.
+- `git diff --check`: passed.
+- Runtime tests: **not run**, coordinator explicitly prohibits vitest/npm test in this sandbox; manager owns runtime gates.
+- Initial typecheck invocation from a login shell failed ENOENT `/package.json`; rerun with explicit Worker directory and non-login shell passed. One formatter invocation from repo root failed because there is no root node_modules binary; the Worker lint/typecheck above ran successfully. No dependencies/configuration changed.
+
+#### Remaining / external dependency
+
+B3b is still incomplete; no DONE file is written. Missing dependency outside B3b scope remains **B4 authenticated Host command transport / local generation-revision leases, correlation, deduplication and launch expiry** (`m1/p3/P3_B3B_RESERVATION_DESIGN.md:198`, `:246`). This continuation does not route commands through legacy transport. Metadata register/remove/allow, stop/pause/resume intent admission, default Host selection, continuation dual-authority, dispatch receipts/reconciliation, registration reserved-execution/fingerprint linkage and live pending-spawn TXN-2 checks, and their full matrix remain within B3b and are not claimed implemented. R19 and DD-1/DD-2 remain resolved; no new owner design decision is requested. B2R-1/B2R-2 test additions and B2R-3 inventory correction remain preserved, runtime unverified.
+
+### B3b continuation — inactive reserve release authentication and outage contract
+
+- `worker/src/channel.ts:1758`, `#managedSpawnReserve`: preserve explicit authority 503 on initial admission instead of masking it as target denial. Generation mismatch remains denial. `worker/src/channel.ts:1786`–`:1807`: reauthenticate the native Person after the reservation write await, require identical immutable Person/numeric identity and current binding, and preserve explicit release-authority 503. IDs remain withheld on failed release. These checks run only within the existing managed branch; no legacy Host or unlinked hot-path change.
+- `worker/test/managed-spawn-http.test.ts:289`, `it("preserves authority 503 at spawn ${phase} without correlation bytes")`: real Channel handler tests for explicit unavailable authority results at admission and release, denied ID/descriptor/fingerprint bytes, unchanged Channel effects, and no reservation creation on admission failure. `worker/test/managed-spawn-http.test.ts:320`, `it("withholds spawn correlation after membership revocation before release")`: revoke membership at the final Organization status call; assert denial-only response and unchanged Channel effects. Tests are additions only and are not runtime-verified.
+- D5/incompatible existing expectations: none changed in this continuation. No inventory class changes. R16-pinned `worker/test/managed-registration.test.ts` has no diff relative to HEAD. Previously saved B2R test additions retained.
+
+Validation observed: Worker `npm run typecheck` exit 0; Worker `npm run lint` exit 0, 265 files; `git diff --check` exit 0. Runtime tests not run: explicitly prohibited by coordinator (manager gate). Initial typecheck exposed an async mock for a synchronous Organization method; replaced with a synchronous storage mutation, then typecheck passed. One correction command used a repo-relative path from Worker cwd and failed without writing; rerun with the correct relative path succeeded. Targeted Biome formatting touched only the two edited files. No configuration/dependency/git write/network action.
+
+#### Remaining / external dependency
+
+No DONE file: B3b is **incomplete**. The named missing external dependency is B4 authenticated Host command transport, generation/revision leases, local correlation/deduplication and launch expiry (`m1/p3/P3_B3B_RESERVATION_DESIGN.md:198`, `:246`). No unfenced alternative was opened. This dependency does not complete or excuse the still-unimplemented B3b work: metadata register/remove/allow, stop/pause/resume intent admission, default Host selection, continuation dual authority, dispatch prepare/confirm/send/abort/reconciliation, reserved-execution/fingerprint registration linkage and TXN-2 live pending-spawn checks, plus full handler/race/recovery matrices. Preserve those as outstanding B3b scope. DD-1/DD-2/R19 are resolved; no new owner-level design conflict identified. The inactive reservation/list subset remains available for manager gating.
+
+
+### RESOLVED BY OWNER RULING R20 — B3b-part-1 completion
+
+R20 supersedes the full-B3b Remaining lists above. Part 1 is implemented and ready for the manager's runtime gate and independent review; this is not a claim that any runtime test passed. No new feature or command transport was opened in this continuation.
+
+#### Scope and existing production evidence
+
+- `worker/src/managed-channel.ts:26`, `:144`, `:231` (`matchReadRoute`, `matchWriteRoute`, `MANAGED_OPERATIONS`) admit only Host list and reserve/status/descriptor/cancel. Unrecognized Host mutation/control paths have no descriptor. `worker/src/channel.ts:1742` (`#managedSpawnReserve`) creates inactive precursors only; its reservationId branch returns 503, not legacy dispatch. `worker/src/channel.ts:1786` reauthenticates before releasing reservation correlation; explicit authority failure remains 503. `worker/src/channel.ts:1819` (`#managedSpawnReservation`) reauthenticates and rechecks reads through the shared facade. Earlier entries document the production changes carried into this completion.
+- `worker/src/organization.ts:867` (`mutateSpawnConsent`), `:1423` (`hostContext`), `:1470` (`reserveHostSpawn`), `:1655` (`hostSpawnReservation`): trusted enrollment, participant/owner resolution, decide-based reservation consent and synchronous Organization precursor commits. Dispatch-shaped operations still deny in hostContext. No dispatch/registration-linkage implementation is claimed.
+- `m1/p3/P3_ROUTE_INVENTORY.md:102` (H36) now states the R20 split. H36 reserve/status/descriptor/cancel/list are implemented with runtime gate pending; deferred Host operations are explicitly **DEFERRED TO B4 (fail-closed)**. B2R-3's stale paragraph removal remains retained.
+
+#### Tests added in this continuation (not executed)
+
+- `worker/test/managed-host-authority.test.ts:94`, `it("keeps enrolled-owner ${method} ${path} fail-closed without local effects")`: real managed HTTP metadata register/remove/allow and stop/pause/resume requests from a genuinely enrolled owner still return exact 404 denial; Host/spawn/resume/Agent/Event/Person/Task rows unchanged. Existing advisory-only negative assertions remain intact. The advisory spawn fixture now supplies targetPrincipalId and an idempotency key (`:44`) so denial tests ownership rather than missing required syntax; no assertion changed.
+- `worker/test/managed-spawn-http.test.ts:347`, `it("bounds reserve authority timeout to 503 without IDs or effects")`: never-resolving reserve RPC, real handler timeout and no correlation bytes/shared effects.
+- `worker/test/managed-spawn-http.test.ts:374`, `it("keeps ${deferred} spawn closed without reservations or Channel effects")`: default Host selection and continuation remain denied, no precursor or Channel effects.
+- `worker/test/managed-spawn-http.test.ts:404`, `it("returns 503 without identifiers or effects on ${surface.operation} authority ${failure}")`: status/descriptor/cancel each cover thrown authority failure and never-resolving RPC timeout, with no identifiers/counts/descriptor or shared effects.
+- `worker/test/managed-host-list.test.ts:70`, `it("withholds prepared Host bytes on ${failure} at final authority await")`: added timeout case; existing release-denied/generation/unavailable assertions retain their outcomes.
+- `worker/test/managed-spawn-authority.test.ts:378`, `it("denies reservation consent for ${denial} with no shared or consent effect")`: real Organization consent handler rejects cancelled/expired reservation, nonmember issuer, foreign Workspace, changed binding generation, revoked enrollment execution, expired/empty grant and transcript-read-for-control. Prior issuer/screen/field-substitution denials at `:448` remain, as do consent issue/delete/replay positives at `:299` and reservation cancellation replay at `:269`.
+- Preserved B2R-1 `worker/test/managed-agent-controls.test.ts:381` real-handler denial matrix and final-permit generation race; B2R-2 `worker/test/managed-integration-actors.test.ts:300` external/WS/MCP/authority-RPC forged actor matrix; B2R-3 inventory correction. B2R-4 remains manager-side. B2R-1/B2R-2 still require B4 confirm/complete per R20.
+
+#### D5 / Incompatible existing expectations
+
+No additional assertion was loosened or deleted in this continuation. The only carried opening flips remain those already recorded above: `worker/test/managed-route-inventory.test.ts:138` GET hosts null -> workspace.read; `:145` spawn null -> agent.execution.start; `:254`–`:276` linked/version-1 hosts 404 -> 200 safe empty list and bodyless spawn 404 -> 400 invalid input. Pending/1, linked/2 and all deferred-family denials remain. `worker/test/managed-host-authority.test.ts:10`, `:25` explanation/title and `:57` GET-only 404 -> 200 minimal projection are the prior deliberate list opening; mutation/control denials stay unchanged. New timeout cases preserve existing outcomes. No R17 projection expectation changed.
+
+A byte comparison of all worker/test and cli/test files present at 0bfb31f found only the already-authorized R16 managed-registration difference. `git diff --numstat -- worker/test/managed-registration.test.ts` returned no output: the pinned R16 file was untouched. No test/tool configuration, dependency, binding, adapter or git write was made.
+
+#### Validation actually observed
+
+- Worker `npm run typecheck`: exit 0 (Worker and scripts TypeScript), including final added timeout/deferred tests.
+- Worker `npm run lint`: exit 0, 265 files checked. Targeted `npx biome check --write` formatted only edited new test files.
+- `git diff --check`: exit 0; documentation-inclusive final result recorded below.
+- Runtime tests: **not run**, per explicit coordinator prohibition on vitest/npm test in this sandbox. Manager must run the new Host/reservation suites and existing gates. No runtime/security acceptance pass is claimed.
+
+#### Deferred to B4a/B4b per R20
+
+Host register/remove/allow metadata mutations; stop/pause/resume intent admission; default Host selection; continuation dual authority; dispatch prepare/confirmation/send receipts/abort/reconciliation; registration reservation linkage and live TXN-2 pending-spawn validation; authenticated Host command leases, local correlation/deduplication/launch expiry and remaining transport-dependent matrix. B2R-1/B2R-2/B1R-1 confirm/complete remain on B4's list. All remain fail-closed here; reservation consent launches nothing. DD-1/DD-2/R19/R20 are resolved; no pending owner decision or new escalation for part 1.
+
+Final documentation-inclusive `git diff --check`: exit 0.
