@@ -1747,11 +1747,14 @@ export class Channel extends DurableObject<Env> {
   ): Promise<Response> {
     if ("token" in input.actor || input.actor.kind !== "person") throw new ManagedReadFailure(404);
     const org = this.env.ORGANIZATION.getByName(input.resource.organizationId);
+    // Visibility admission only. reserveHostSpawn separately decides START for
+    // the exact verified Host/principal before creating the inactive reservation.
     const admission = await authorityRequest(
       async () =>
         await org.authorizeChannelRead({
           ...input,
-          resource: { ...input.resource, operation: "agent.register", targetId: "agents" },
+          action: "workspace.read",
+          resource: { ...input.resource, operation: "workspace.read", targetId: "workspace" },
         }),
     );
     if (!current()) throw new ManagedReadFailure(404);

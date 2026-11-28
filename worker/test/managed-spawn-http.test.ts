@@ -1,4 +1,4 @@
-import { reset, runInDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleHostRoute, matchHostRoute } from "../src/hosts-api";
 import { managedOperationRoute } from "../src/managed-channel";
@@ -39,7 +39,7 @@ async function fixture() {
   if (!reserved.ok) throw new Error("reservation fixture denied");
   const path = `/api/spawn-reservations/${reserved.value.reservationId}`;
   const call = (method: string, suffix = "", credential = f.token) =>
-    f.channel.managedRequest(
+    env.CHANNEL.getByName(f.repo).managedRequest(
       new Request(`https://switchboard.test/r/${f.repo}${path}${suffix}`, {
         method,
         headers: { Authorization: `Bearer ${credential}` },
@@ -196,7 +196,7 @@ describe("managed spawn reserve HTTP handler", () => {
     const f = await verifiedRegistrationFixture();
     const body = { host: f.hostId, cli: "claude-code", cwd: "/repo/", targetPrincipalId: f.principalId };
     const call = (payload: unknown = body, key: string | null = "reserve-http", credential = f.token) =>
-      f.channel.managedRequest(
+      env.CHANNEL.getByName(f.repo).managedRequest(
         new Request(`https://switchboard.test/r/${f.repo}/api/agents/spawn`, {
           method: "POST",
           headers: { Authorization: `Bearer ${credential}`, ...(key ? { "Idempotency-Key": key } : {}) },

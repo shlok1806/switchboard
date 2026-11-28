@@ -1,4 +1,4 @@
-import { reset, runInDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Hosts } from "../src/hosts";
 import type { ChannelAuthorization } from "../src/organization";
@@ -18,7 +18,7 @@ async function fixture() {
     });
   });
   const call = (credential = f.token) =>
-    f.channel.managedRequest(
+    env.CHANNEL.getByName(f.repo).managedRequest(
       new Request(`https://switchboard.test/r/${f.repo}/api/hosts`, {
         headers: { Authorization: `Bearer ${credential}` },
       }),
