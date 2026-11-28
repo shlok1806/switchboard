@@ -22,9 +22,11 @@ ownership is immutable with multiple execution attachments
 
 [DECISION] Add a bounded Organization-local inactive spawn reservation precursor,
 with reserved execution ID, verified Host owner, requester, exact Host, canonical
-spawn fingerprint, expiry and binding generation. Owner consent targets this exact
+spawn fingerprint including mandatory targetPrincipalId, expiry and binding generation.
+TTL is capped by requester session and target AgentGrant expiry, not a nonexistent human grant. Owner consent targets this exact
 reservation through decide() using workspace.read/consent.issue and terminal_control
-kind; execution start still requires its separate START policy. No action vocabulary,
+kind; execution start still requires its separate START policy. Host-owner-managed target principal is required: both requester and Host owner must
+manage it with live effective authority; preserve existing managesPrincipal checks. No action vocabulary,
 DO or service binding is added. Consent grants only this spawn, never later input,
 approval or private-read authority. Unknown ownership and unavailable authority deny.
 
@@ -51,6 +53,25 @@ B3b must not bypass that gate. Unlinked behavior remains unchanged.
 
 The full fields, state/status contracts, test matrix, WIP/D5 ledger and implementation
 sizing are in `m1/p3/P3_B3B_RESERVATION_DESIGN.md:1`.
+
+[DECISION] Separate advisory Host metadata bootstrap from enrollment. Immutable owner
+records protect updates after attachments end; before first enrollment, a manager can
+create only their verified session's own advisory Host metadata. This creates no trust.
+All Host operations exclude admin bypass; owner config requires strict owner equality,
+control requires both member-role action and owner-or-exact-consent. Spawn consent
+matches reservation targetId, reserved execution and fingerprint only; never later control.
+
+[DECISION] Specify reserve/dispatch/status/descriptor/cancel facade operations and HTTP
+paths in the design §3. Non-manager owners can review/cancel via workspace.read.
+Bind spawn and every descriptor field (including model) before registration TXN-1;
+reuse the reserved execution ID. Continuation requires independent requester and receiving
+Host-owner handoff authority with predecessor-owner consent and capped deadlines.
+
+[DECISION] Dispatch uses <=2s prepare/confirm/send fences with durable local proof,
+idempotent abort and deadline-based reconciliation. Missing confirmation fails closed,
+releases the fence and never redispatches ambiguous sends. Reservation-consent deletion
+works before an execution exists and cancels pending work; registration cancellation
+also terminally closes its spawn reservation. See design §4 for exact phase fences.
 
 ## Consequences
 
