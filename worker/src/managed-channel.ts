@@ -288,6 +288,18 @@ export function managedEnforcement<TAuthority>(options: {
       const result = await authorityRequest(() => options.authorize(input));
       return options.current() ? result : { ok: false, status: 403, reason: "resource_denied", policyRevision: 0 };
     },
+    /** Compound release decisions must describe the same authority snapshot. */
+    async revalidate<T>(
+      policyRevision: number | undefined,
+      authorize: () => Promise<NativeResult<T>>,
+    ): Promise<NativeResult<T>> {
+      const denied = { ok: false, status: 403, reason: "resource_denied", policyRevision: 0 } as const;
+      if (!options.current()) return denied;
+      const result = await authorityRequest(authorize);
+      if (!options.current() || (result.ok && policyRevision !== undefined && result.policyRevision !== policyRevision))
+        return denied;
+      return result;
+    },
     read<T>(
       input: ChannelAuthorization,
       read: () => Promise<T>,

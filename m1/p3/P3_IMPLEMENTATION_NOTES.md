@@ -1966,3 +1966,15 @@ Validation executed (Node 22):
 - Escalations: none. Runtime success is not claimed.
 
 Final `git diff --check`: passed, exit 0. Only the three files listed above changed for this fix.
+
+## XFIX3
+
+### Codex cross-review fix 3
+
+- Finding: round-3 P2 / remaining round-2 finding 5. Root cause: `releaseRoster` independently authorized target `agent.view` at worker/src/channel.ts:2153 and operation authority at worker/src/channel.ts:2168 without comparing their revisions. Deadlines alone did not fence target-grant revocation between these calls.
+- Fix: shared `managedEnforcement.revalidate` (worker/src/managed-channel.ts:292) bounds the authority call, checks binding before/after it, and denies a successful result from a different expected revision. `releaseRoster` passes the target-read revision at worker/src/channel.ts:2168; deadline, binding and association checks then precede synchronous SafeAgent serialization at worker/src/channel.ts:2178. The intentional end-response exception retains immutable ended identity and fresh operation authority without requiring a now-invalid target read (worker/src/channel.ts:2151, worker/src/channel.ts:2164).
+- Regression: worker/test/managed-xfix3.test.ts:8, `it("releases no Agent bytes when the target grant is revoked during the final roster permit await")`. Exercises the real role PUT handler; revokes via Organization mutateIdentity during the second/final permit call, asserts both operation permits succeed, and asserts 404 without Agent key, target ID, execution ID or principal ID. Existing positive handler projection/end coverage remains in worker/test/managed-xfix2.test.ts:33; no existing tests modified.
+- Inventory: H21/H24 retain their IMPLEMENTED classes and document the compound release fence at m1/p3/P3_ROUTE_INVENTORY.md:85 and :88. No route opened; no B3 work.
+- Validation (Node 22): worker `npm run typecheck` passed (exit 0); worker `npm run lint` passed (exit 0, 253 files); worker `npx vitest run` attempted and failed at config startup (exit 1, EROFS writing worker/node_modules/.vite-temp). ZERO runtime tests executed; manager runtime gate and independent fourth cross-review remain required. `git diff --check` passed (exit 0).
+- Incompatible existing expectations / D5: none. No edits to worker/test/managed-registration.test.ts or any other existing test; R16 pin unchanged.
+- Deviations, escalations, pending DD items: none within XFIX3. Remaining implementation work: none; runtime/review gates are external to this sandbox.

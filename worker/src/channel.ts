@@ -2165,7 +2165,9 @@ export class Channel extends DurableObject<Env> {
       // immutable; current actor authority and binding must still hold at release.
       // Read authorization rejects mutation actions; request a fresh receipt,
       // used only for revalidation and never installed or consumed locally.
-      const released = await authorityRequest(async () => await org.issueMutationPermit(input));
+      const released = await enforcement.revalidate(read?.ok ? read.policyRevision : undefined, () =>
+        org.issueMutationPermit(input),
+      );
       if (!released.ok || !current())
         return managedError(!released.ok && released.status === 503 ? 503 : 404, "resource_denied");
       if (Date.now() >= released.value.expiresAt || (read?.ok && Date.now() >= read.value.deadline))

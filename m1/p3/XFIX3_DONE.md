@@ -1,0 +1,11 @@
+# XFIX3 complete
+- Addressed ONLY round-3 P2 / remaining round-2 finding 5 under R18.
+- Shared revision-bound revalidation: worker/src/managed-channel.ts:292.
+- Roster target-read and final operation authority must match revisions: worker/src/channel.ts:2168.
+- Preserved deadline/binding/association fences and intentional end identity exception: worker/src/channel.ts:2164.
+- Added real-handler grant-revocation-during-final-permit regression: worker/test/managed-xfix3.test.ts:8.
+- Worker typecheck and lint passed; git diff --check passed.
+- Full worker suite attempted: EROFS at Vite config startup; no runtime tests executed.
+- Manager runtime gate and fourth independent Codex cross-review remain pending.
+- Incompatible expectations / D5 changes: none; existing tests including R16 file untouched.
+- Pending DD items, escalations, unfinished implementation: none in XFIX3; no B3 work.
