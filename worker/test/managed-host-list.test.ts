@@ -81,7 +81,7 @@ describe("managed Host list", () => {
             if (failure === "authority_timeout") return new Promise(() => {});
             if (failure === "authority_unavailable") throw new Error("private-authority-marker");
             if (failure === "wrong_generation")
-              await runInDurableObject(f.channel, (channel) => {
+              await runInDurableObject(env.CHANNEL.getByName(f.repo), (channel) => {
                 Object.assign(channel, { binding: { ...channel.bindingState(), generation: 2 } });
               });
             else return { ok: false, status: 403, reason: "resource_denied", policyRevision: 2 };

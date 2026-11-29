@@ -3,10 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleHostRoute, matchHostRoute } from "../src/hosts-api";
 import { managedOperationRoute } from "../src/managed-channel";
 import type { ChannelAuthorization } from "../src/organization";
-import { b2Effects, denyB2 } from "./managed-b2a-cases";
+import { denyB2, b2Effects as snapshotEffects } from "./managed-b2a-cases";
 import { verifiedRegistrationFixture } from "./managed-verified-registration";
 
 beforeEach(reset);
+// Resolve the stub in the calling I/O context, including Organization fault injection.
+function b2Effects(f: Parameters<typeof snapshotEffects>[0]) {
+  return snapshotEffects({ ...f, channel: env.CHANNEL.getByName(f.repo) });
+}
 async function fixture() {
   const f = await verifiedRegistrationFixture();
   const reserved = await f.org.reserveHostSpawn(
