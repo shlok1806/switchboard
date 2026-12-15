@@ -9,8 +9,9 @@ again for another deployment.
 The production App is **switchboard-shlok** (App ID `5138187`, client ID
 `Iv23li8zKXvsEdSDTRYt`), installed on the `shlok1806` account with access to all
 of its repositories. The production Worker allows a Channel for
-`shlok1806/switchboard`, `shlok1806/switchboard-playground` and `shlok1806/greenroom`
-(`ALLOWED_REPOS`).
+`shlok1806/switchboard`, `shlok1806/switchboard-playground`, `shlok1806/greenroom` and
+`sarthak-chakraborty/Distributed-Dependency-CodeAgent` (`ALLOWED_REPOS`). A repo on another
+account also needs the App installed there by that account's owner.
 
 ## 1. Register the App
 
@@ -86,7 +87,7 @@ The App's page, Install App, pick the account, then either "All repositories" (w
 production uses) or "Only select repositories" with each repo that should have a
 Channel. A repo gets a Channel only if the App is installed on it and it is listed in
 the `ALLOWED_REPOS` var (worker/wrangler.jsonc), which production sets to
-`shlok1806/switchboard,shlok1806/switchboard-playground,shlok1806/greenroom`. Adding
+`shlok1806/switchboard,shlok1806/switchboard-playground,shlok1806/greenroom,sarthak-chakraborty/Distributed-Dependency-CodeAgent`. Adding
 a repo there needs a deploy, and nobody has to sign in again for it (ADR 0008).
 
 ## 4. Worker secrets
