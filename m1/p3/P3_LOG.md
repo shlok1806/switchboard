@@ -757,3 +757,19 @@
 - 10:04 PM CT: [P3-#57] agy /usage unreadable
 - 10:10 PM CT: [P3-#57] M1-P3-B3-REVIEW done
 - 10:10 PM CT: [P3-#57] agy batch B3 review verdict: GO
+
+## M1-SYNC (Dec 21, 2026 IST) — upstream main into bulletin, bulletin into P3
+
+Owner direction (Dec 21): bring upstream `main` into `bulletin` without touching `main`; continue B4a by option 1; Claude implements and reviews in place of Codex/agy.
+
+- M1-SYNC-1 (bulletin `dea88ed`): merged `main` 03f0040 (#185/#186 Channel storage, ADRs 0030/0031/0034–0036; #187). Two conflicts: `AlarmJob` union (`executions` + `retention`); Relay now creates its own tables, so the `RELAY_SCHEMA` import was dropped. Full gate: worker 572p/2s, CLI 717/717, Dashboard 246/246, lint/typecheck/build exit 0.
+- M1-P3-72 (this merge; M1-P3-71 is the B4a WIP checkpoint 68c6082): merged that bulletin into P3. Five conflicts resolved:
+  - `agents.ts`: P3's `register` → `registerLocal` split kept; scheduling now uses upstream `presenceCheckBy` (upstream removed `watch()`); `watchRegistration()` stays the after-commit hook for managed callers.
+  - `alarms.ts` / `channel.ts`: union of P3 jobs (`managed-outcomes`, `registration-intents`) and upstream `retention`; both helper sets kept.
+  - `tasks.ts`: upstream "skip unchanged reconcile" fingerprint kept; P3 per-Task and `task-sync` writes stay under `github.mirror` permits.
+  - `branches.ts`: upstream early return when the webhook already linked the PR, kept before P3's permit-wrapped write.
+- **Policy gap closed:** upstream added two code-webhook writes, linking a PR opened outside `finish_task` and linking a pushed Task branch (#45). On a linked Channel these wrote Tasks without a permit. Both now run under a `github.code` integration permit, taken after a read-only precheck so no-op deliveries spend none, and re-read inside the commit. New test file `worker/test/managed-upstream-links.test.ts` (5 tests). A mutation check shows the two permit tests fail without the fix.
+- **New upstream surface classified:** outbound `reload` frame (stream replay beyond `MAX_STREAM_REPLAY`) → W11, B4 (`test/managed-source-inventory.ts`, `P3_ROUTE_INVENTORY.md`).
+- P3-added fixtures only: `presenceCheckBy` added to two `RosterHost` fakes; `deliveries` inserts give upstream's new `place` column a value. No assertion changed. D5 check: every 0bfb31f test is identical to merged bulletin except the pinned R16 file.
+- Gate at the merge: worker 2240p/0f/2s, CLI 717/717, Dashboard 246/246, typecheck/lint/build exit 0. One earlier full run had one `usage.test.ts` failure (unmodified baseline test); it passed in 5 isolated reruns and 2 more full runs, so it is classed as a load flake.
+- Follow-up, not done: upstream retention prunes Gone Agents' rows (ADR 0031) but not `m1_agent_executions`, which can leave orphan rows (D4 bounded-table concern). Address in B4a.

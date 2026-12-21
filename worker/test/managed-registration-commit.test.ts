@@ -126,6 +126,9 @@ describe("registration TXN-2 local boundary (not handler admission)", () => {
             schedulePresenceCheck: async () => {
               throw new Error("watch inside commit");
             },
+            presenceCheckBy: async () => {
+              throw new Error("watch inside commit");
+            },
             append: (event) => {
               sequence++;
               effects.defer(() => {

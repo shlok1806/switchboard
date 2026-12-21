@@ -23,6 +23,9 @@ function roster(sql: SqlStorage) {
     async schedulePresenceCheck(at) {
       watches.push(at);
     },
+    async presenceCheckBy(at) {
+      watches.push(at);
+    },
     append(event) {
       const recorded = { ...event, id: String(events.length), seq: events.length, at: new Date().toISOString() };
       events.push(recorded as ChannelEvent);

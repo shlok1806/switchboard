@@ -310,7 +310,13 @@ describe("prepared registration real-handler failure boundaries", () => {
     const agent = "alice/codex/0001";
     await runInDurableObject(env.CHANNEL.getByName(f.repo), (_object, state) => {
       for (const table of ["lost_claims", "deliveries", "directive_deliveries"]) {
-        state.storage.sql.exec(`INSERT INTO ${table} VALUES(?,?,?,?)`, "already-acknowledged", agent, 1, "{}");
+        state.storage.sql.exec(
+          `INSERT INTO ${table} VALUES(?,?,?,?${table === "deliveries" ? ",1" : ""})`,
+          "already-acknowledged",
+          agent,
+          1,
+          "{}",
+        );
       }
       state.storage.sql.exec(
         "INSERT INTO tasks(number,data) VALUES(?,?)",
@@ -326,7 +332,13 @@ describe("prepared registration real-handler failure boundaries", () => {
           await runInDurableObject(env.CHANNEL.getByName(f.repo), (_channel, state) => {
             for (const table of ["lost_claims", "deliveries", "directive_deliveries"]) {
               state.storage.sql.exec(`DELETE FROM ${table}`);
-              state.storage.sql.exec(`INSERT INTO ${table} VALUES(?,?,?,?)`, "newly-queued", agent, 2, "{}");
+              state.storage.sql.exec(
+                `INSERT INTO ${table} VALUES(?,?,?,?${table === "deliveries" ? ",1" : ""})`,
+                "newly-queued",
+                agent,
+                2,
+                "{}",
+              );
             }
             state.storage.sql.exec(
               "UPDATE tasks SET data=json_set(data,'$.title','changed-during-activation') WHERE number=9001",
@@ -375,7 +387,13 @@ describe("prepared registration real-handler failure boundaries", () => {
         Date.now(),
       );
       for (const table of ["lost_claims", "deliveries", "directive_deliveries"])
-        state.storage.sql.exec(`INSERT INTO ${table} VALUES(?,?,?,?)`, "rollback-queue", "alice/codex/0001", 1, "{}");
+        state.storage.sql.exec(
+          `INSERT INTO ${table} VALUES(?,?,?,?${table === "deliveries" ? ",1" : ""})`,
+          "rollback-queue",
+          "alice/codex/0001",
+          1,
+          "{}",
+        );
     });
     const before = await f.snapshot();
     await runInDurableObject(env.ORGANIZATION.getByName(f.organizationId), async (object) => {
