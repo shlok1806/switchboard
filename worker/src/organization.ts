@@ -1553,11 +1553,18 @@ export class Organization extends DurableObject<Env> {
     if (principalId) {
       const principal = this.identityRow<AgentPrincipal>("principals", principalId);
       if (!principal || principal.organizationId !== state.organization.id) return false;
+      // A run is seen as the roster shows it: in its own Workspace only. A bare agent is seen as
+      // the agent catalog shows it: anywhere it holds a grant the caller may view agents in.
+      const viewsAgentsIn = (w: string) =>
+        (humanActions(state, actor.personId, w).includes("agent.view") || administrator(state, actor.personId)) &&
+        !!this.grantFor(principal.id, w);
       const sees =
         managesPrincipal(state, actor.personId, principal) ||
-        Object.keys(state.workspaces).some(
-          (w) => humanActions(state, actor.personId, w).includes("agent.view") && !!this.grantFor(principal.id, w),
-        );
+        (execution
+          ? viewsAgentsIn(execution.workspaceId)
+          : Object.keys(state.workspaces).some(
+              (w) => humanActions(state, actor.personId, w).includes("agent.view") && !!this.grantFor(principal.id, w),
+            ));
       if (!sees) return false;
     }
     return true;

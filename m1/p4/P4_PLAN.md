@@ -43,6 +43,8 @@ Owner direction (Dec 21, 2026): Claude implements P4 on `bot/m1-p4-management-ui
   - `Organization.refusalVisible` applies the read routes' rules and writes no audit record. The rules are: an active Organization member; `workspace.read` on the Workspace; for a member's standing, the member listing permission; and for an agent, managing it or `agent.view` where it holds a grant.
   - A visible refusal returns 403 with its own reason and the policy revision. Every other refusal stays the uniform `resource_denied`, so a reason never confirms that something exists.
   - Invitation acceptance and code redemption always stay uniform.
+- **Review of M1-P4-6** (fresh context): one low-severity leak, fixed in M1-P4-7. A run's reason was named to someone who views its agent in *another* Workspace. A run is now seen only as the roster shows it, in its own Workspace, with a test checked by mutation. The review also confirmed that no specific reason can come out before the Organization's existence and authorization gate.
+  - Pre-existing and not added here: a Workspace manager can tell whether a Person is an active Organization member from whether adding them succeeds. That was already visible as 200 versus 403 before this change; the reason now names it (`organization_membership_required`).
 - **Merge:** Approved into `bulletin` once all P4 testing passes.
 
 ## Still not covered

@@ -290,6 +290,25 @@ describe("P4 refusal reasons, named only to who can see the resource", () => {
       role: "admin",
     });
     expect((await reason(member)).reason).toBe("resource_denied");
+    // A run where Bob may not view agents, of an agent he views elsewhere: not seen there.
+    await assign(bob, finance, "viewer");
+    expect((await api(`/workspaces/${finance.id}`, alice, "PATCH", { ceiling: CONTRIBUTOR_ACTIONS })).status).toBe(200);
+    expect(
+      (
+        await api(`/workspaces/${finance.id}/grants/${helper.id}`, alice, "PUT", {
+          actions: ["task.read"],
+          expiresAt: Date.now() + DAY,
+        })
+      ).status,
+    ).toBe(200);
+    const started = await api(`/workspaces/${finance.id}/executions`, alice, "POST", {
+      principalId: helper.id,
+      cli: "codex",
+      mode: "direct",
+    });
+    const run = ((await started.json()) as { value: { execution: AgentExecution } }).value.execution;
+    expect((await api(`/workspaces/${finance.id}/grants/${helper.id}`, alice, "DELETE")).status).toBe(200);
+    expect((await reason(await api(`/executions/${run.id}`, bob, "DELETE"))).reason).toBe("resource_denied");
     // Someone outside the Organization.
     expect((await reason(await grant(dave, helper.id, ["task.read"]))).reason).toBe("resource_denied");
   });
