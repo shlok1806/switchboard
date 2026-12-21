@@ -181,6 +181,33 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
             )
           : error(404, "resource_denied");
       }
+      // P4 read-only management views; the Organization authorizes, the directory only names.
+      if (collection === "workspaces" && sub === "roster") {
+        using roster = await org.workspaceRoster(actor, id ?? "");
+        if (!roster) return error(404, "resource_denied");
+        const value = JSON.parse(JSON.stringify(roster)) as {
+          people: { personId: string }[] | null;
+          agents:
+            | { executions: { ownerPersonId: string }[]; principal: { sponsor: { kind: string; id: string } } }[]
+            | null;
+          you: { personId: string };
+        };
+        const ids = [
+          value.you.personId,
+          ...(value.people ?? []).map((p) => p.personId),
+          ...(value.agents ?? []).flatMap((a) => [
+            ...(a.principal.sponsor.kind === "person" ? [a.principal.sponsor.id] : []),
+            ...a.executions.map((e) => e.ownerPersonId),
+          ]),
+        ];
+        return reply({ value, profiles: await directory.profiles(ids), policyRevision: revision, requestId });
+      }
+      if (collection === "organizations" && sub === "invitations") {
+        using result = await org.invitationCatalog(actor);
+        return result
+          ? reply({ items: result.items, policyRevision: result.policyRevision, requestId })
+          : error(404, "resource_denied");
+      }
       if (sub === "members" || (sub === "workspaces" && collection === "organizations")) {
         const result = await org.catalog(
           actor,
@@ -188,7 +215,12 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
           collection === "workspaces" ? id : undefined,
           after,
         );
-        return result ? page(result.items, result.next, result.policyRevision) : error(404, "resource_denied");
+        if (!result) return error(404, "resource_denied");
+        if (sub !== "members") return page(result.items, result.next, result.policyRevision);
+        const response = await page(result.items, result.next, result.policyRevision);
+        const body = (await response.json()) as Record<string, unknown>;
+        const ids = result.items.flatMap((m) => ("personId" in m ? [m.personId] : []));
+        return reply({ ...body, profiles: await directory.profiles(ids) });
       }
       return error(404, "resource_denied");
     }
