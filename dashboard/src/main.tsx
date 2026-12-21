@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import type { AuthConfigResponse, SignInProblem } from "@shared/index";
@@ -8,7 +8,11 @@ import { ChannelProvider, ChannelStore } from "@/data/store";
 import { initDensity } from "@/lib/density";
 import { apiBase, channelBase, channelRepo, deviceSignIn, devSignIn, signIn, wantsMock } from "@/lib/session";
 import { initTheme } from "@/lib/theme";
+import { isOrgHash } from "@/org/router";
+import type { OrgSource } from "@/org/source";
 import App from "./App";
+
+const OrgApp = lazy(() => import("@/org/OrgApp").then((m) => ({ default: m.OrgApp })));
 
 initTheme();
 initDensity();
@@ -33,7 +37,8 @@ type Boot =
   | { kind: "starting" }
   | { kind: "no-channel" }
   | { kind: "sign-in"; repo: string; problem?: string; notConfigured?: string; devSignIn: boolean }
-  | { kind: "ready"; store: ChannelStore };
+  | { kind: "ready"; store: ChannelStore }
+  | { kind: "org"; source: OrgSource };
 
 /** What a failed sign-in came back with (`?signin=`), in words. */
 const SIGN_IN_PROBLEM: Record<SignInProblem, string> = {
@@ -80,7 +85,41 @@ async function authConfig(): Promise<AuthConfigResponse | null> {
 function Root() {
   const [boot, setBoot] = useState<Boot>({ kind: "starting" });
 
+  // The Organization area and a Channel never share a page: crossing between them reloads.
   useEffect(() => {
+    const org = isOrgHash(window.location.hash);
+    const on = () => {
+      if (isOrgHash(window.location.hash) !== org) window.location.reload();
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+
+  useEffect(() => {
+    // Back from native sign-in, which lands on `/`: return to the Organization area.
+    try {
+      const after = sessionStorage.getItem("switchboard.afterSignIn");
+      if (after) {
+        sessionStorage.removeItem("switchboard.afterSignIn");
+        if (!window.location.hash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${after}`);
+      }
+    } catch {
+      // storage blocked: nothing to return to
+    }
+    if (isOrgHash(window.location.hash)) {
+      // Outside any Channel (M1 Package 4): its own data, signed in with the native session.
+      void (async () => {
+        if (wantsMock()) {
+          const { MockOrgSource, MOCK_PEOPLE } = await import("@/org/mock");
+          const as = new URLSearchParams(window.location.search).get("as");
+          setBoot({ kind: "org", source: new MockOrgSource(as && as in MOCK_PEOPLE ? (as as keyof typeof MOCK_PEOPLE) : "alice") });
+          return;
+        }
+        const { HttpOrgSource } = await import("@/org/source");
+        setBoot({ kind: "org", source: new HttpOrgSource() });
+      })();
+      return;
+    }
     if (wantsMock()) {
       const params = new URLSearchParams(window.location.search);
       const speed = Number(params.get("speed") ?? "1");
@@ -138,6 +177,12 @@ function Root() {
   }, []);
 
   if (boot.kind === "starting") return null;
+  if (boot.kind === "org")
+    return (
+      <Suspense fallback={null}>
+        <OrgApp source={boot.source} />
+      </Suspense>
+    );
   if (boot.kind === "no-channel") return <NoChannelScreen />;
   if (boot.kind === "sign-in") {
     const { repo } = boot;
