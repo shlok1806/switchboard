@@ -34,9 +34,16 @@ Owner direction (Dec 21, 2026): Claude implements P4 on `bot/m1-p4-management-ui
     - The Agents page sends the catalog's own revision.
     - The Organization list names the caller (`you.personId`), so sponsoring no longer probes rosters, which had written denial audit records.
     - The post-sign-in return to `#/org` applies only at `/`.
+- **M1-P4-6:** Visible refusal reasons. Gate: Worker 585 passed / 2 skipped, Dashboard 259; lint, typecheck and build passed. A mutation check confirmed that the uniform-refusal test fails if every refusal is treated as visible.
 - **Gate after the fixes:** Worker 583 passed / 2 skipped, Dashboard 259; lint, typecheck and build passed; 74 screenshots (Organization pages plus Now and Settings). CLI unchanged since its 717/717 run.
 
-## Open questions for the owner
-- **Q1:** Should a Workspace viewer or contributor (`agent.view`) see an agent's grant (actions, constraints, expiry, `grantedBy`) and the GitHub logins of the people who started its runs? The roster shows these today, while `GET /grants/:pid` needs grant authority. This is the SPEC's "permissions-visible roster" as read here; narrow it if not intended.
-- **Q2:** The Worker rewrites every 403 to `resource_denied`, so the Dashboard cannot say *why* a grant was refused (for example `delegation_denied`). Keep that as it is (no leak), or allow specific reasons for callers already authorized to see the resource?
-- **Not covered yet:** No live sign-in check against a deployed Worker (no deploys). The area has only run against the demo data and the Worker test pool.
+## Owner decisions (Dec 21, 2026)
+- **Q1, roster detail:** Keep it. Holders of `agent.view` see an agent's grant (actions, constraints, expiry, grantor) and the GitHub logins of the people who started its runs.
+- **Q2, refusal reasons:** Name them to callers who can already see the resource (M1-P4-6).
+  - `Organization.refusalVisible` applies the read routes' rules and writes no audit record. The rules are: an active Organization member; `workspace.read` on the Workspace; for a member's standing, the member listing permission; and for an agent, managing it or `agent.view` where it holds a grant.
+  - A visible refusal returns 403 with its own reason and the policy revision. Every other refusal stays the uniform `resource_denied`, so a reason never confirms that something exists.
+  - Invitation acceptance and code redemption always stay uniform.
+- **Merge:** Approved into `bulletin` once all P4 testing passes.
+
+## Still not covered
+- No live sign-in check against a deployed Worker (no deploys). The area has only run against the demo data and the Worker test pool.

@@ -80,11 +80,30 @@ export class OrgError extends Error {
   }
 }
 
+const REASONS: Record<string, string> = {
+  stale_revision: "Someone changed this Organization a moment ago. Reload and try again.",
+  delegation_denied: "You can't grant an action you don't have yourself, or one outside the ceilings or its sponsor's authority.",
+  sponsor_authority_required: "Only the agent's sponsor or an Organization admin can do this.",
+  sponsor_denied: "You can sponsor an agent yourself; only an Organization admin can make the Organization its sponsor.",
+  action_denied: "Your role in this Workspace doesn't include this.",
+  start_denied: "You can't start runs of this agent here, or the agent isn't active.",
+  policy_denied: "Only an Organization admin can change the ceilings.",
+  owner_required: "Only an owner of the Organization can do this.",
+  last_owner: "The Organization's last owner can't be removed or demoted. Make someone else an owner first.",
+  membership_role_conflict: "That role change isn't allowed for this member.",
+  organization_membership_required: "This Person has to be a member of the Organization first.",
+  workspace_inactive: "This Workspace is archived.",
+  registration_denied: "You can't register agents here.",
+  invitation_denied: "You can't invite people with that role.",
+  inviter_authority_lost: "Whoever sent this invitation can no longer grant that role.",
+  invitation_required: "This needs an invitation to your GitHub account.",
+};
+
 export function describeReason(status: number, reason: string): string {
-  // A specific reason says more than its status, so it is read first.
-  if (reason === "stale_revision") return "Someone changed this Organization a moment ago. Reload and try again.";
-  if (reason === "delegation_denied") return "You can't grant an action you don't have yourself.";
-  if (reason === "sponsor_authority_required") return "Only the agent's sponsor or an Organization admin can do this.";
+  // A specific reason says more than its status, so it is read first. The Worker names one only
+  // to a caller who can already see what was refused; anyone else gets resource_denied.
+  const specific = REASONS[reason];
+  if (specific) return specific;
   if (status === 401) return "Sign in to see your Organizations.";
   if (status === 404 || reason === "resource_denied") return "You don't have access to this, or it doesn't exist.";
   if (status === 403) return "Your role doesn't allow this.";

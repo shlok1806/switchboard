@@ -208,6 +208,25 @@ export async function handleExecutionApi(request: Request, url: URL, env: Env): 
       requestFingerprint: await tokenHash(canonical([request.method, url.pathname, body, expectedRevision])),
     });
     if (!result.ok && sub === "redemption" && result.status === 404) return error(400, "CODE_INVALID");
+    // A refusal's own reason, for a caller who can already see what was refused (owner ruling,
+    // Dec 21, 2026); anyone else gets the uniform resource_denied.
+    if (
+      !result.ok &&
+      result.status === 403 &&
+      result.reason !== "resource_denied" &&
+      metadata &&
+      sub !== "redemption"
+    ) {
+      const visible = await org.refusalVisible(actor, {
+        ...(collection === "workspaces" ? { workspaceId: id } : {}),
+        ...(collection === "executions" ? { executionId: id } : {}),
+        ...(collection !== "executions" && target ? { principalId: target } : {}),
+        ...(collection === "workspaces" && sub === "executions" && typeof body.principalId === "string"
+          ? { principalId: body.principalId }
+          : {}),
+      });
+      if (visible) return error(403, result.reason, result.policyRevision);
+    }
     if (!result.ok)
       return error(
         result.status,

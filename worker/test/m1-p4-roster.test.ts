@@ -242,6 +242,59 @@ describe("P4 roster agrees with the mutation path", () => {
   });
 });
 
+describe("P4 refusal reasons, named only to who can see the resource", () => {
+  const reason = async (response: Response) => ({
+    status: response.status,
+    reason: ((await response.json()) as { error: { reason: string } }).error.reason,
+  });
+  const grant = (who: Person, principal: string, actions: string[], workspace = operations) =>
+    api(`/workspaces/${workspace.id}/grants/${principal}`, who, "PUT", { actions, expiresAt: Date.now() + DAY });
+
+  it("tells a caller who sees the agent why a grant was refused", async () => {
+    // Bob sees ops-helper (agent.view in Operations, where it holds a grant) but does not manage it.
+    expect(await reason(await grant(bob, helper.id, ["task.read"]))).toEqual({
+      status: 403,
+      reason: "sponsor_authority_required",
+    });
+    // Alice manages it, but cannot delegate an action she does not hold.
+    expect(await reason(await grant(alice, helper.id, ["workspace.manage"]))).toEqual({
+      status: 403,
+      reason: "delegation_denied",
+    });
+  });
+
+  it("keeps refusals uniform where the caller cannot see what was refused", async () => {
+    const hidden = await api(`/organizations/${org.id}/agents`, alice, "POST", {
+      displayName: "unseen",
+      sponsor: { kind: "organization", id: org.id },
+      capabilities: [],
+    });
+    const unseen = ((await hidden.json()) as { value: { principal: AgentPrincipal } }).value.principal;
+    // No grant anywhere Bob views agents, and not his: as if it did not exist.
+    expect(await reason(await grant(bob, unseen.id, ["task.read"]))).toEqual({
+      status: 403,
+      reason: "resource_denied",
+    });
+    expect(await reason(await grant(bob, `${org.id}:no-such-agent`, ["task.read"]))).toEqual({
+      status: 403,
+      reason: "resource_denied",
+    });
+    // A Workspace Bob is not in.
+    const notTheirs = await api(`/workspaces/${finance.id}`, bob, "PATCH", {
+      name: "Mine",
+    });
+    expect([403, 404]).toContain(notTheirs.status);
+    expect((await reason(notTheirs)).reason).toBe("resource_denied");
+    // A member's standing, to someone who may not list the members.
+    const member = await api(`/organizations/${org.id}/members/${carol.actor.personId}`, bob, "PATCH", {
+      role: "admin",
+    });
+    expect((await reason(member)).reason).toBe("resource_denied");
+    // Someone outside the Organization.
+    expect((await reason(await grant(dave, helper.id, ["task.read"]))).reason).toBe("resource_denied");
+  });
+});
+
 describe("P4 invitations and member names", () => {
   it("lists pending invitations only to a member manager", async () => {
     value(await mutate({ kind: "invitation.create", githubId: dave.actor.githubId, organizationRole: "member" }));

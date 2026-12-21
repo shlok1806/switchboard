@@ -1513,6 +1513,55 @@ export class Organization extends DurableObject<Env> {
       );
     return null;
   }
+  /**
+   * Whether a refusal may name its specific reason to this caller: only when the caller can
+   * already see what was refused, by the rules the read routes use. Anyone else gets the
+   * uniform `resource_denied`, so a reason never tells a caller something exists. Pure: it
+   * writes no audit record (the refusal it qualifies was audited already).
+   */
+  refusalVisible(
+    actor: PersonActor,
+    scope: { workspaceId?: string; principalId?: string; executionId?: string; members?: boolean },
+  ): boolean {
+    const state = this.load();
+    if (!state || !validPerson(actor) || state.members[actor.personId]?.status !== "active") return false;
+    const execution = scope.executionId ? this.identityRow<AgentExecution>("executions", scope.executionId) : undefined;
+    if (scope.executionId && !execution) return false;
+    const workspaceId = scope.workspaceId ?? execution?.workspaceId;
+    const principalId = scope.principalId ?? execution?.principalId;
+    const organization: PolicyResource = {
+      kind: "organization",
+      organizationId: state.organization.id,
+      id: state.organization.id,
+    };
+    if (workspaceId) {
+      const resource: PolicyResource = { kind: "workspace", organizationId: state.organization.id, id: workspaceId };
+      const context = this.context(state, actor, workspaceId, true);
+      if (!state.workspaces[workspaceId] || decide(actor, "workspace.read", resource, context).decision !== "allow")
+        return false;
+      // A member's standing is named only to whoever may list the members.
+      if (
+        scope.members &&
+        decide(actor, "workspace.member.manage", resource, this.context(state, actor, workspaceId)).decision !== "allow"
+      )
+        return false;
+    } else if (
+      scope.members &&
+      decide(actor, "organization.member.manage", organization, this.context(state, actor)).decision !== "allow"
+    )
+      return false;
+    if (principalId) {
+      const principal = this.identityRow<AgentPrincipal>("principals", principalId);
+      if (!principal || principal.organizationId !== state.organization.id) return false;
+      const sees =
+        managesPrincipal(state, actor.personId, principal) ||
+        Object.keys(state.workspaces).some(
+          (w) => humanActions(state, actor.personId, w).includes("agent.view") && !!this.grantFor(principal.id, w),
+        );
+      if (!sees) return false;
+    }
+    return true;
+  }
   workspace(actor: PersonActor, id: string, metadataOnly = false): NativeWorkspace | null {
     const state = this.load();
     if (!state || !validPerson(actor)) return null;

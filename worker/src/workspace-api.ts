@@ -133,6 +133,25 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
     if (!organizationId) return error(404, "resource_denied");
     const org = env.ORGANIZATION.getByName(organizationId);
     using metadata = await org.metadata(actor);
+    // A refusal's own reason, for a caller who can already see what was refused (owner ruling,
+    // Dec 21, 2026); anyone else gets the uniform resource_denied.
+    const refused = async (result: { status: number; reason: string; policyRevision?: number }) => {
+      if (result.status !== 403 || result.reason === "resource_denied") {
+        const denied = result.status === 403 || result.status === 404;
+        return error(
+          result.status,
+          denied ? "resource_denied" : result.reason,
+          denied ? 0 : (result.policyRevision ?? 0),
+        );
+      }
+      const visible =
+        collection !== "invitations" &&
+        (await org.refusalVisible(actor, {
+          ...(collection === "workspaces" ? { workspaceId: id } : {}),
+          members: sub === "members",
+        }));
+      return visible ? error(403, result.reason, result.policyRevision ?? 0) : error(403, "resource_denied", 0);
+    };
     if (!metadata && collection !== "invitations") return error(404, "resource_denied");
     const revision = metadata?.policyRevision ?? 0;
     if (collection === "workspaces" && sub === "channel" && !target && ["POST", "DELETE"].includes(request.method)) {
@@ -248,13 +267,7 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         },
         requestFingerprint: await tokenHash(canonical([request.method, url.pathname, body, expectedRevision])),
       });
-      return result.ok
-        ? reply({ ...result, requestId })
-        : error(
-            result.status,
-            result.status === 403 || result.status === 404 ? "resource_denied" : result.reason,
-            result.status === 403 || result.status === 404 ? 0 : result.policyRevision,
-          );
+      return result.ok ? reply({ ...result, requestId }) : refused(result);
     }
     // Construct commands from an explicit field allowlist; never accept actor/command from the body.
     let command: unknown;
@@ -346,12 +359,7 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         ]),
       ),
     });
-    if (!result.ok)
-      return error(
-        result.status,
-        result.status === 403 || result.status === 404 ? "resource_denied" : result.reason,
-        result.status === 403 || result.status === 404 ? 0 : result.policyRevision,
-      );
+    if (!result.ok) return refused(result);
     await org.repairDirectory();
     return reply({ ...result, requestId });
   } catch {
