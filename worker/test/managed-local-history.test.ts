@@ -671,7 +671,11 @@ describe("B1q3a Host-local ceilings and consent", () => {
     });
     Object.assign(channel, {
       managedHistoryAdapter: f.adapter,
-      ctx: { storage: { sql: { exec: () => ({ toArray: () => [] }) } } },
+      // B4a: invalidation also settles every pending private read and closes sockets.
+      transcriptReads: new Map(),
+      terminalReads: new Map(),
+      historyReads: new Map(),
+      ctx: { storage: { sql: { exec: () => ({ toArray: () => [] }) } }, getWebSockets: () => [] },
     });
     const result = f.adapter.request(f.options);
     await dispatched(f);

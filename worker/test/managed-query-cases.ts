@@ -101,6 +101,9 @@ export async function queryExecutionFixture() {
     Object.assign(object, {
       binding: { version: 1, generation: 1, workspace: f.workspaceId, operation: "binding", state: "linked" },
     });
+    // The real link commit creates the linked Channel's managed schema; mirror it here.
+    const { ManagedEffectProvenances } = await import("../src/managed-effect-provenance");
+    ManagedEffectProvenances.createTable(state.storage.sql);
   });
   return { ...f, principalId, executionId, credential, channel };
 }

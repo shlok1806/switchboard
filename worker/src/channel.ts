@@ -9,6 +9,8 @@ import {
   toBase64,
 } from "../../shared/src/index";
 import { managedBriefConstituent, managedConnectorConstituents } from "./managed-connectors";
+import { dispatchManagedEffect } from "./managed-effect-dispatch";
+import { ManagedEffectProvenances } from "./managed-effect-provenance";
 import { managedGitHubRead } from "./managed-github";
 import { managedHistoryQuery, managedStoredEvent, managedStoredWindow } from "./managed-history";
 import { extendedHistory, HistoryCursors } from "./managed-history-selectors";
@@ -27,10 +29,12 @@ import {
 import { appendManagedOutcome, MANAGED_OUTCOME_TTL_MS } from "./managed-retention";
 import { managedSummary } from "./managed-summary";
 import { parseSince } from "./mcp/since";
+import { POLICY_INVALIDATION_PATH, policyInvalidation } from "./policy-invalidation-protocol";
 import { commitRegistration, RegistrationEffects, RegistrationRefused } from "./registration-commit";
 import { IntentConflict, InvalidIntent, RegistrationIntents, registrationIntentRequest } from "./registration-intents";
 import type { RegistrationProof } from "./registration-protocol";
 import type { RegistrationAcknowledgement } from "./registration-reservations";
+import { type StreamLease, streamLeaseCurrent } from "./stream-lease";
 // One Durable Object per Channel (ADR 0004), and one Channel per GitHub repo,
 // named by `owner/repo` (ADR 0007). It owns the Channel's Persons, who may join
 // (write access to the repo, and the Agent tokens), its append-only Event stream
@@ -610,6 +614,8 @@ export class Channel extends DurableObject<Env> {
         .exec<typeof this.binding>("SELECT version,generation,workspace,operation,state FROM m1_binding WHERE id=1")
         .one();
     }
+    // Channels linked before B4a gain the table once; legacy Channels never do.
+    if (this.binding.state === "linked") ManagedEffectProvenances.createTable(ctx.storage.sql);
     createEventsTable(ctx.storage.sql);
     this.historyIndexes = buildHistoryIndexes(ctx.storage.sql);
     ctx.storage.sql.exec(`
@@ -760,6 +766,9 @@ export class Channel extends DurableObject<Env> {
     });
     this.relay = new Relay({
       sql: ctx.storage.sql,
+      // No managed Relay source has a native provenance/dispatch protocol yet.
+      // Suppress legacy and in-flight work before Jev, Verdict or queue effects.
+      current: () => !this.managedClosed(),
       heldTasks: () => this.tasks.held(),
       liveAgents: () => this.agents.live(),
       agent: (id) => this.agents.find(id),
@@ -774,7 +783,7 @@ export class Channel extends DurableObject<Env> {
         return stored;
       },
       sendTo: (person, message) => {
-        for (const ws of this.personSockets(person)) send(ws, message);
+        for (const ws of this.personSockets(person)) this.send(ws, message);
       },
       interruptTo: (agent, message) => this.interruptTo(agent, message),
       waitUntil: (work) => this.ctx.waitUntil(work),
@@ -785,12 +794,47 @@ export class Channel extends DurableObject<Env> {
       findAgent: (id) => this.agents.find(id),
       append: (event) => this.append(event),
       sendTo: (person, message) => {
-        for (const ws of this.personSockets(person)) send(ws, message);
+        if (this.binding.state === "linked") {
+          for (const ws of this.personSockets(person))
+            this.ctx.waitUntil(Promise.resolve().then(() => this.dispatchManagedDirective(ws, message)));
+          return;
+        }
+        for (const ws of this.personSockets(person)) this.send(ws, message);
       },
       interruptTo: (agent, message) => this.interruptTo(agent, message),
       waitUntil: (work) => this.ctx.waitUntil(work),
       schedule: (at) => this.alarms.set("directives", at),
       attachWaitMs: attachWait > 0 ? attachWait * 1000 : DEFAULT_ATTACH_WAIT_MS,
+      current: (agent, directive) => {
+        if (!this.managedClosed()) return true;
+        if (this.binding.state !== "linked" || !this.binding.workspace) return false;
+        const association = this.managedAssociation(agent);
+        if (association?.active !== 1) return false;
+        const evidence = new ManagedEffectProvenances(this.ctx.storage.sql).resolve(
+          directive.id,
+          this.binding.workspace,
+          this.binding.generation,
+          association.executionId,
+        );
+        return !!evidence && evidence.resource.targetId === agent;
+      },
+      retired: (id) => {
+        if (this.binding.state !== "linked") return;
+        new ManagedEffectProvenances(this.ctx.storage.sql).remove(id);
+      },
+      acknowledged: (agent, id) => {
+        if (this.binding.state !== "linked") return;
+        if (
+          this.ctx.storage.sql.exec("SELECT id FROM directive_deliveries WHERE agent=? AND id=?", agent, id).toArray()
+            .length
+        )
+          new ManagedEffectProvenances(this.ctx.storage.sql).remove(id);
+      },
+      taken: (directives) => {
+        if (this.binding.state !== "linked" || !directives.length) return;
+        const provenance = new ManagedEffectProvenances(this.ctx.storage.sql);
+        for (const directive of directives) provenance.remove(directive.id);
+      },
     });
     this.wakes = new Wakes({ sql: ctx.storage.sql, append: (event) => this.append(event) });
     const transcriptWait = Number(env.TRANSCRIPT_WAIT_SECONDS);
@@ -817,12 +861,12 @@ export class Channel extends DurableObject<Env> {
           // Registration uses this for spawn completion/failed-librarian stop only.
           this.registrationEffects.defer(() => {
             const ws = this.hostSocket(id);
-            if (ws !== null) send(ws, message);
+            if (ws !== null) this.send(ws, message);
           });
           return true;
         }
         const ws = this.hostSocket(id);
-        return ws !== null && send(ws, message);
+        return ws !== null && this.send(ws, message);
       },
       close: (id) => this.closeSockets(hostTag(id), 4004, "This Host was removed."),
       findAgent: (id) => this.agents.find(id),
@@ -1088,11 +1132,54 @@ export class Channel extends DurableObject<Env> {
   }
 
   /** Trusted internal Organization RPC: can only invalidate, never grant access. */
-  invalidateManagedPolicy(workspace: string, revision: number): void {
+  invalidateManagedPolicy(workspace: string, revision: number) {
     // No managed storage or extra work for legacy Channels.
     if (this.binding.state !== "linked" || this.binding.version !== 1 || this.binding.workspace !== workspace) return;
+    if (!Number.isSafeInteger(revision) || revision < 1) return;
+    const permits = new LocalMutationPermits(this.ctx.storage.sql);
+    // Persist the monotonic floor before acknowledging or settling callbacks.
+    permits.observeRevision(workspace, revision);
+    new ManagedEffectProvenances(this.ctx.storage.sql).clear();
     this.managedHistoryAdapter?.invalidate();
-    new LocalMutationPermits(this.ctx.storage.sql).observeRevision(workspace, revision);
+    this.directives?.cancelPending?.();
+    this.relay?.cancelPending?.();
+    for (const read of this.transcriptReads.values()) read.answer("");
+    for (const read of this.terminalReads.values()) read.answer("");
+    for (const read of this.historyReads.values()) read.answer(null);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4403, "Workspace authority changed.");
+      } catch {
+        /* Already closed. */
+      }
+    }
+    return { workspace, revision: permits.revisionFloor(workspace), generation: this.binding.generation };
+  }
+
+  /** Denial-only, internal fetch protocol. No public route forwards requests here. */
+  private async invalidateManagedFetch(request: Request): Promise<Response> {
+    const generation = this.binding.generation;
+    const workspace = this.binding.workspace;
+    if (request.method !== "POST" || request.signal.aborted) return managedError(404, "resource_denied");
+    let body: unknown;
+    try {
+      const text = await request.text();
+      if (text.length > 1024) return managedError(404, "resource_denied");
+      body = JSON.parse(text);
+    } catch {
+      return managedError(404, "resource_denied");
+    }
+    if (
+      request.signal.aborted ||
+      !policyInvalidation(body) ||
+      body.workspace !== workspace ||
+      !this.env.CHANNEL.idFromName(body.channel).equals(this.ctx.id) ||
+      !this.bindingCurrent(generation, true) ||
+      this.binding.workspace !== workspace
+    )
+      return managedError(404, "resource_denied");
+    const acknowledgment = this.invalidateManagedPolicy(body.workspace, body.revision);
+    return acknowledgment ? Response.json(acknowledgment) : managedError(404, "resource_denied");
   }
 
   /** Synchronous transition fence, immediately before dispatch or result release. */
@@ -1919,11 +2006,13 @@ export class Channel extends DurableObject<Env> {
     };
     const enforcement = managedEnforcement({ current, authorize: resolve });
     const result = await enforcement.check(input);
-    if (!result.ok) return managedError(result.status, "resource_denied");
+    if (!result.ok)
+      return managedError(result.status === 503 ? 503 : result.status === 409 ? 409 : 404, "resource_denied");
     if (input.resource.operation === "host.spawn.cancel")
       return Response.json({ ok: true, ...result.value }, { headers: { "Cache-Control": "no-store" } });
     const released = await enforcement.check(input);
-    if (!released.ok) return managedError(released.status, "resource_denied");
+    if (!released.ok)
+      return managedError(released.status === 503 ? 503 : released.status === 409 ? 409 : 404, "resource_denied");
     // Return only the freshly authorized projection, never the earlier result.
     return Response.json({ ok: true, ...released.value }, { headers: { "Cache-Control": "no-store" } });
   }
@@ -2581,7 +2670,30 @@ export class Channel extends DurableObject<Env> {
       const prepared = await prepare();
       let result: DirectiveResult | undefined;
       prepared.commit(() => {
-        result = this.directives.send({ person: caller.person }, to, text);
+        const targetExecutionId = this.managedAssociation(to)?.executionId;
+        if (verified.kind !== "person" || !targetExecutionId || !input.credentialExpiresAt)
+          throw new ManagedReadFailure(404);
+        const now = Date.now();
+        const provenance = new ManagedEffectProvenances(this.ctx.storage.sql);
+        provenance.pruneDirectiveQueues(input.resource.id, input.generation, now);
+        result = this.directives.send({ person: caller.person }, to, text, (event) => {
+          provenance.record(
+            {
+              id: event.id,
+              actor: verified,
+              credentialExpiresAt: input.credentialExpiresAt as number,
+              workspace: input.resource.id,
+              generation: input.generation,
+              targetExecutionId,
+              action: input.action,
+              resource: input.resource,
+              requestId: input.requestId,
+              createdAt: now,
+              expiresAt: Math.min(input.credentialExpiresAt as number, now + MANAGED_OUTCOME_TTL_MS),
+            },
+            now,
+          );
+        });
       });
       if (!result) return managedError(404, "resource_denied");
       return Response.json(result, {
@@ -2604,7 +2716,37 @@ export class Channel extends DurableObject<Env> {
       prepared.commit(() => {
         const executionId = caller?.agent ? this.managedAssociation(caller.agent)?.executionId : undefined;
         retry = new ManagedUpdateBudgets(this.ctx.storage.sql).consume(executionId);
-        if (!retry && caller) answer = this.#postUpdate(caller, text, task as number | undefined, to);
+        if (!retry && caller)
+          answer = this.#postUpdate(caller, text, task as number | undefined, to, (event) => {
+            // Pin potential recipients at the original permitted commit. Relay still
+            // decides relevance later; this evidence never admits a delivery itself.
+            // Execution sources remain suppressed until their credential-generation
+            // continuation is wired. Never substitute their sponsor as the sender.
+            if (verified.kind !== "person" || !input.credentialExpiresAt) return;
+            const now = Date.now();
+            const provenance = new ManagedEffectProvenances(this.ctx.storage.sql);
+            for (const target of this.agents.live()) {
+              if (to !== undefined && !to.includes(target.id)) continue;
+              const association = this.managedAssociation(target.id);
+              if (association?.active !== 1 || association.organizationId !== input.resource.organizationId) continue;
+              provenance.record(
+                {
+                  id: `${event.id}:${association.executionId}`,
+                  actor: verified,
+                  credentialExpiresAt: input.credentialExpiresAt,
+                  workspace: input.resource.id,
+                  generation: input.generation,
+                  targetExecutionId: association.executionId,
+                  action: input.action,
+                  resource: input.resource,
+                  requestId: input.requestId,
+                  createdAt: now,
+                  expiresAt: Math.min(input.credentialExpiresAt, now + MANAGED_OUTCOME_TTL_MS),
+                },
+                now,
+              );
+            }
+          });
         if (retry || !answer?.ok) outcome = retry ? "update_budget_exhausted" : "local_restriction_denied";
       });
       if (retry)
@@ -3066,6 +3208,11 @@ export class Channel extends DurableObject<Env> {
     });
     if (accepted) {
       this.managedHistoryAdapter?.invalidate();
+      if (this.binding.state === "linked") {
+        new ManagedEffectProvenances(this.ctx.storage.sql).clear();
+        this.directives.cancelPending();
+        this.relay.cancelPending();
+      }
       this.binding = accepted;
       // Resolve outstanding reads before closing their transports. Their completion
       // checks below discard data captured before the pending transition.
@@ -3116,6 +3263,9 @@ export class Channel extends DurableObject<Env> {
         unlink ? null : operation,
         unlink ? "unlinked" : "linked",
       );
+      // A linked Channel's managed schema exists from the link commit on, so later
+      // managed reads, cleanups and cancellations never change the schema (R14).
+      if (!unlink) ManagedEffectProvenances.createTable(this.ctx.storage.sql);
       this.ctx.storage.sql.exec(
         "UPDATE m1_binding_outbox SET body=? WHERE operation=?",
         JSON.stringify({ workspace, outcome: unlink ? "unlinked" : "linked" }),
@@ -3882,6 +4032,10 @@ export class Channel extends DurableObject<Env> {
 
   private queueManagedEnd(id: AgentId, association: { organizationId: string; executionId: string }): void {
     this.ctx.storage.transactionSync(() => {
+      const provenance = new ManagedEffectProvenances(this.ctx.storage.sql);
+      provenance.endExecution(association.executionId);
+      if (this.binding.state === "linked" && this.binding.workspace)
+        provenance.pruneDirectiveQueues(this.binding.workspace, this.binding.generation);
       this.ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS m1_agent_execution_ends (
           executionId TEXT PRIMARY KEY, organizationId TEXT NOT NULL, agent TEXT NOT NULL)`,
@@ -4472,6 +4626,7 @@ export class Channel extends DurableObject<Env> {
     text: string,
     task?: TaskNumber,
     to?: readonly AgentId[],
+    recordSource?: (event: ChannelEvent) => void,
   ): { ok: true; event: ChannelEvent } | ClaimRefusal {
     this.#joinPerson(caller.person);
     const who = this.claims.resolve(caller);
@@ -4498,6 +4653,7 @@ export class Channel extends DurableObject<Env> {
       payload: { text, ...(to === undefined ? {} : { to: [...to] }) },
       ...(task === undefined ? {} : { task }),
     });
+    recordSource?.(event);
     // The holder's Update shows as the last Update in the Issue's status comment.
     if (task !== undefined) this.ctx.waitUntil(this.claims.updated(who.acting, task));
     return { ok: true, event };
@@ -5147,7 +5303,7 @@ export class Channel extends DurableObject<Env> {
         },
       });
       const request: HistoryRequestMessage = { type: "history.request", id, ...holder.asked };
-      if (!send(holder.ws, request)) this.historyReads.get(id)?.answer(null);
+      if (!this.send(holder.ws, request)) this.historyReads.get(id)?.answer(null);
     });
   }
 
@@ -5221,6 +5377,8 @@ export class Channel extends DurableObject<Env> {
    * is told to reload its snapshot instead.
    */
   override async fetch(request: Request): Promise<Response> {
+    if (this.binding.state === "linked" && new URL(request.url).pathname === POLICY_INVALIDATION_PATH)
+      return this.invalidateManagedFetch(request);
     if (this.managedClosed()) return new Response("Managed Channel access is closed until P3.", { status: 403 });
     const generation = this.binding.generation;
     const url = new URL(request.url);
@@ -5260,10 +5418,10 @@ export class Channel extends DurableObject<Env> {
       // `seq` is a time, not a count (ADR 0037): one Event more than a replay holds
       // says the stream is too far behind.
       const missed = this.history(Number(after), MAX_STREAM_REPLAY + 1);
-      if (missed.length > MAX_STREAM_REPLAY) send(server, { type: "reload" });
-      else for (const event of missed) send(server, { type: "event", event });
+      if (missed.length > MAX_STREAM_REPLAY) this.send(server, { type: "reload" });
+      else for (const event of missed) this.send(server, { type: "event", event });
     }
-    for (const agent of this.agents.list()) send(server, { type: "agent", agent });
+    for (const agent of this.agents.list()) this.send(server, { type: "agent", agent });
     this.#joinPerson(name);
     await this.watchMembers();
     if (!this.bindingCurrent(generation)) return new Response("Binding changed", { status: 403 });
@@ -5405,7 +5563,7 @@ export class Channel extends DurableObject<Env> {
       }
       const out = type === "terminal.screen" ? parseScreen(body, socketAgent) : parseRefused(body, socketAgent);
       if (out === null) return;
-      for (const watcher of this.watchersOf(socketAgent)) send(watcher, out);
+      for (const watcher of this.watchersOf(socketAgent)) this.send(watcher, out);
       return;
     }
     if (type === "interrupt.attach" || type === "interrupt.result" || type === "directive.result") {
@@ -5422,9 +5580,9 @@ export class Channel extends DurableObject<Env> {
         };
         note(ws, attached);
         // Tells the wrapper its Agent's Interrupts and Directives come here from now on.
-        send(ws, { type: "interrupt.attached", agent: agent as AgentId });
+        this.send(ws, { type: "interrupt.attached", agent: agent as AgentId });
         // And whether anyone watches its terminal, so a new run of the wrapper starts streaming.
-        send(ws, this.watchersMessage(agent as AgentId));
+        this.send(ws, this.watchersMessage(agent as AgentId));
         // Directives sent before it attached are typed now (ADR 0025).
         this.directives.attached(agent as AgentId);
         return;
@@ -5481,7 +5639,7 @@ export class Channel extends DurableObject<Env> {
       else this.directives.acknowledge(agent as AgentId, ids);
       return;
     }
-    send(
+    this.send(
       ws,
       type === "hook" ? this.hooks.receive(person, socketAgent, body) : this.proxy.receive(person, socketAgent, body),
     );
@@ -5511,7 +5669,110 @@ export class Channel extends DurableObject<Env> {
       if (attached?.agent !== id) continue;
       if (target === null || attached.at > target.at) target = { ws, at: attached.at };
     }
-    return target !== null && send(target.ws, message);
+    if (this.binding.state === "linked") {
+      if (target === null || message.type !== "directive.interrupt") return false;
+      const ws = target.ws;
+      // Eligibility is not established by the old interrupt.attach message.
+      if (!this.managedRecipientLease(ws, id)) return false;
+      this.ctx.waitUntil(
+        Promise.resolve()
+          .then(() => this.dispatchManagedDirective(ws, message))
+          .then((sent) => {
+            if (!sent) this.directives.answered(id, message.directive.id, "wrapper-offline");
+          }),
+      );
+      return true;
+    }
+    return target !== null && this.send(target.ws, message);
+  }
+
+  /** A managed recipient must be pinned by authenticated transport, never by a frame. */
+  private managedRecipientLease(ws: WebSocket, agent: AgentId): StreamLease | undefined {
+    if (this.binding.state !== "linked" || !this.binding.workspace) return undefined;
+    const attached = ws.deserializeAttachment() as ManagedRecipientAttachment | null;
+    const association = this.managedAssociation(agent);
+    const tags = this.socketIdentityTags(ws);
+    if (
+      !attached ||
+      attached.agent !== agent ||
+      attached.executionId !== association?.executionId ||
+      association?.active !== 1 ||
+      tags[1] !== agentTag(agent) ||
+      !this.ctx.getTags(ws).includes(`binding:${this.binding.generation}`) ||
+      !streamLeaseCurrent(
+        attached.managedLease,
+        this.binding,
+        new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(this.binding.workspace),
+      )
+    )
+      return undefined;
+    return attached.managedLease;
+  }
+
+  /** All delayed Directive callbacks resolve native evidence through one boundary.
+   * Transport admission remains closed until authenticated recipient leases exist.
+   */
+  private async dispatchManagedDirective(
+    ws: WebSocket,
+    message: DirectiveMessage | DirectiveInterruptMessage,
+  ): Promise<boolean> {
+    if (this.binding.state !== "linked" || !this.binding.workspace) return false;
+    const agent = message.agent;
+    const lease = this.managedRecipientLease(ws, agent);
+    const association = this.managedAssociation(agent);
+    if (!lease || !association || association.active !== 1) return false;
+    const directives = message.type === "directive.interrupt" ? [message.directive] : message.directives;
+    // Never release a mixed batch on a single target/permit.
+    if (directives.length !== 1) return false;
+    const directive = directives[0];
+    if (!directive || directive.to !== agent) return false;
+    const org = this.env.ORGANIZATION.getByName(association.organizationId);
+    const sent = await dispatchManagedEffect({
+      sql: this.ctx.storage.sql,
+      transaction: (write) => this.ctx.storage.transactionSync(write),
+      binding: () => this.binding,
+      lease: () => this.managedRecipientLease(ws, agent),
+      id: directive.id,
+      targetExecutionId: association.executionId,
+      issue: (input) => org.issueMutationPermit(input),
+      current: (source) => {
+        const target = this.agents.find(agent);
+        if (
+          source.action !== "agent.directive.send" ||
+          source.resource.targetId !== agent ||
+          target === null ||
+          target.presence === "gone" ||
+          ws.readyState !== WebSocket.READY_STATE_OPEN
+        )
+          return false;
+        const stored = this.ctx.storage.sql
+          .exec<EventRow>("SELECT * FROM events WHERE id=? AND type='directive'", directive.id)
+          .toArray()[0];
+        if (!stored) return false;
+        const event = rowToEvent(stored);
+        if (
+          event.type !== "directive" ||
+          event.seq !== directive.seq ||
+          event.payload.to !== agent ||
+          event.payload.text !== directive.text
+        )
+          return false;
+        if (message.type === "directive.interrupt")
+          return (
+            target.canReceiveInterrupts === true &&
+            target.presence !== "paused" &&
+            this.directives.pending(agent, directive.id)
+          );
+        const row = this.ctx.storage.sql
+          .exec<{ data: string }>("SELECT data FROM directive_deliveries WHERE id=? AND agent=?", directive.id, agent)
+          .toArray()[0];
+        return !!row && row.data === JSON.stringify(directive);
+      },
+      effect: () => send(ws, message),
+    });
+    this.#queueManagedOutcomes();
+    this.ctx.waitUntil(this.alarms.arm());
+    return sent;
   }
 
   /**
@@ -5565,7 +5826,7 @@ export class Channel extends DurableObject<Env> {
     const input = parseInput(body, person);
     if (input === null) return;
     const refuse = (reason: string) =>
-      send(ws, { type: "terminal.refused", agent: input.agent, fingerprint: "", seq: input.seq, reason });
+      this.send(ws, { type: "terminal.refused", agent: input.agent, fingerprint: "", seq: input.seq, reason });
     if (!this.inputRate.take(ws)) {
       refuse("too many keystrokes a second; this one was dropped");
       return;
@@ -5791,6 +6052,22 @@ export class Channel extends DurableObject<Env> {
     return Math.max(this.lastSeq + 1, Date.now() * 1000);
   }
 
+  /** Every callback dispatch uses this fence, including callbacks outside broadcast.
+   * Linked sockets remain closed until the authenticated transport installs leases.
+   * The legacy branch does not deserialize attachments or touch storage.
+   */
+  private send(ws: WebSocket, message: Parameters<typeof send>[1]): boolean {
+    if (this.binding.state !== "unlinked" || this.binding.version !== 1 || this.binding.workspace !== null)
+      return false;
+    if (
+      this.binding.generation !== 0 &&
+      (this.ctx.getTags(ws).find((tag) => tag.startsWith("binding:")) ?? "binding:0") !==
+        `binding:${this.binding.generation}`
+    )
+      return false;
+    return send(ws, message);
+  }
+
   private broadcast(message: StreamMessage): void {
     if (this.binding.workspace !== null && this.registrationEffects) {
       this.registrationEffects.defer(() => this.broadcast(message));
@@ -5800,7 +6077,7 @@ export class Channel extends DurableObject<Env> {
       const tags = this.ctx.getTags(ws);
       if ((tags.find((tag) => tag.startsWith("binding:")) ?? "binding:0") !== `binding:${this.binding.generation}`)
         continue;
-      if (!this.socketIdentityTags(ws, tags)[1]?.startsWith(HOST_TAG)) send(ws, message);
+      if (!this.socketIdentityTags(ws, tags)[1]?.startsWith(HOST_TAG)) this.send(ws, message);
     }
   }
 }
@@ -5884,6 +6161,11 @@ function note(ws: WebSocket, part: SocketNotes | WrapperAttachment | WatchAttach
   } catch {
     // The socket is closing; what it carried goes with it.
   }
+}
+
+interface ManagedRecipientAttachment extends WrapperAttachment {
+  executionId: string;
+  managedLease: StreamLease;
 }
 
 const WRAPPER_DOWNGRADES: ReadonlySet<string> = new Set(["person-typing", "dialog-open", "session-not-ready"]);
