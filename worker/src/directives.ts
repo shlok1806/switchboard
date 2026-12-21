@@ -69,6 +69,12 @@ export interface DirectivesHost {
   schedule(at: number | null): Promise<void>;
   /** How long a Directive waits for its Agent's wrapper to attach. */
   attachWaitMs: number;
+  /** Managed-only evidence retirement; legacy hosts omit it. */
+  retired?(id: string): void;
+  acknowledged?(agent: AgentId, id: string): void;
+  taken?(directives: readonly DirectiveDelivery[]): void;
+  /** Additional managed evidence fence, never a substitute for dispatch policy. */
+  current?(agent: AgentId, directive: DirectiveDelivery): boolean;
 }
 
 /** Who sends a Directive: a Person, or a lead for its Person (ADR 0018). */
@@ -92,6 +98,16 @@ export class Directives {
   /** Directives sent to wrappers to type that have not been answered yet, by Directive ID. */
   private readonly waiting = new Map<string, Waiting>();
 
+  private cancellationEpoch = 0;
+
+  /** Managed authority invalidation: discarded work must never requeue on late answers. */
+  cancelPending(): void {
+    this.cancellationEpoch++;
+    this.host.sql.exec("DELETE FROM directive_holds");
+    this.host.sql.exec("DELETE FROM directive_deliveries");
+    for (const waiting of this.waiting.values()) waiting.answer("wrapper-offline");
+  }
+
   constructor(private readonly host: DirectivesHost) {}
 
   /**
@@ -99,7 +115,12 @@ export class Directives {
    * lead may reach `to` is the Channel's check. Refused when the Channel has no such
    * Agent. A Gone or Paused Agent gets it when it resumes.
    */
-  send(from: DirectiveSender, to: AgentId, text: string): DirectiveResult {
+  send(
+    from: DirectiveSender,
+    to: AgentId,
+    text: string,
+    beforeDelivery?: (event: ChannelEvent) => void,
+  ): DirectiveResult {
     const agent = this.host.findAgent(to);
     if (agent === null) return { ok: false, status: 404, reason: `The Channel has no Agent ${to}.` };
     const event = this.host.append({
@@ -108,6 +129,7 @@ export class Directives {
       capture: from.lead === undefined ? null : "tool",
       payload: { to, text },
     });
+    beforeDelivery?.(event);
     const directive: DirectiveDelivery = {
       id: event.id,
       seq: event.seq,
@@ -166,18 +188,26 @@ export class Directives {
     waiting.answer(outcome);
   }
 
+  /** Local correlation fence for a delayed, freshly authorized managed dispatch. */
+  pending(agent: AgentId, id: string): boolean {
+    return this.waiting.get(id)?.agent === agent;
+  }
+
   /** Directives waiting for Agent `id`, oldest first, handed over once. */
   takeDirectives(id: AgentId): DirectiveDelivery[] {
-    return this.host.sql
+    const directives = this.host.sql
       .exec<Row>("DELETE FROM directive_deliveries WHERE agent = ? RETURNING *", id)
       .toArray()
       .sort((a, b) => a.seq - b.seq)
       .map((row) => JSON.parse(row.data) as DirectiveDelivery);
+    this.host.taken?.(directives);
+    return directives;
   }
 
   /** Agent `id`'s wrapper holds these Directives: stop handing them over. */
   acknowledge(id: AgentId, ids: readonly string[]): void {
     for (const directive of ids) {
+      this.host.acknowledged?.(id, directive);
       this.host.sql.exec("DELETE FROM directive_deliveries WHERE agent = ? AND id = ?", id, directive);
     }
   }
@@ -187,10 +217,16 @@ export class Directives {
    * wrapper's answer. False when no wrapper of that Agent has attached.
    */
   private type(agent: Agent, directive: DirectiveDelivery): boolean {
+    if (this.host.current && !this.host.current(agent.id, directive)) return false;
     // Waiting for the wrapper's answer before sending, so an answer cannot arrive unheard.
+    const epoch = this.cancellationEpoch;
     const answered = this.answer(directive);
     if (this.host.interruptTo(agent.id, { type: "directive.interrupt", agent: agent.id, directive })) {
-      this.host.waitUntil(answered.then((outcome) => this.settle(agent, directive, outcome)));
+      this.host.waitUntil(
+        answered.then((outcome) => {
+          if (epoch === this.cancellationEpoch) this.settle(agent, directive, outcome);
+        }),
+      );
       return true;
     }
     this.waiting.get(directive.id)?.answer("wrapper-offline");
@@ -199,6 +235,7 @@ export class Directives {
 
   /** Keeps the Directive until the Agent's wrapper attaches, for at most the bound. */
   private hold(agent: Agent, directive: DirectiveDelivery): void {
+    if (this.host.current && !this.host.current(agent.id, directive)) return;
     this.host.sql.exec(
       "INSERT INTO directive_holds (id, agent, seq, until, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
       directive.id,
@@ -233,15 +270,18 @@ export class Directives {
 
   /** Records a typed Directive, or holds one the wrapper could not type for the next turn. */
   private settle(agent: Agent, directive: DirectiveDelivery, outcome: Typed): void {
+    if (this.host.current && !this.host.current(agent.id, directive)) return;
     if (outcome !== "typed") {
       this.queue(agent, directive, outcome);
       return;
     }
     this.record(agent, directive, "interrupt");
+    this.host.retired?.(directive.id);
   }
 
   /** Keeps the Directive for the Agent's next turn, pushes it to the wrapper now, and records why. */
   private queue(agent: Agent, directive: DirectiveDelivery, reason: DirectiveQueueReason): void {
+    if (this.host.current && !this.host.current(agent.id, directive)) return;
     this.host.sql.exec(
       "INSERT INTO directive_deliveries (id, agent, seq, data) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
       directive.id,

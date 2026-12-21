@@ -46,6 +46,8 @@ import {
   validPerson,
   workspaceParent,
 } from "./policy";
+import { PolicyInvalidations } from "./policy-invalidation";
+import { acknowledgesPolicyInvalidation, POLICY_INVALIDATION_PATH } from "./policy-invalidation-protocol";
 import { AuthorityUnavailable, authorityRequest, type MutationPermit, resourceKey } from "./policy-permits";
 import { administrator, DELEGABLE_ACTIONS, effectiveActions, humanActions, managesPrincipal } from "./principals";
 import { type HostEnrollment, RegistrationEnrollments } from "./registration-enrollments";
@@ -140,24 +142,28 @@ export class Organization extends DurableObject<Env> {
       workspace.channel ? [{ id: workspace.id, channel: workspace.channel }] : [],
     );
     if (linked.length) {
+      const outbox = new PolicyInvalidations(this.ctx.storage.sql);
+      for (const workspace of linked) outbox.enqueue(workspace.id, workspace.channel, revision);
       const deadline = Date.now() + 2000;
-      // Defer until the synchronous authority transaction has finished; all
-      // recipients share one absolute deadline, never serial per-Channel waits.
-      this.ctx.waitUntil(
-        Promise.resolve().then(async () => {
-          await Promise.allSettled(
-            linked.map((workspace) =>
-              authorityRequest(
-                async () =>
-                  this.env.CHANNEL.getByName(workspace.channel).invalidateManagedPolicy(workspace.id, revision),
-                deadline - Date.now(),
-              ),
-            ),
-          );
-        }),
-      );
+      // Enqueue is part of the authority transaction; delivery starts after commit.
+      this.ctx.waitUntil(Promise.resolve().then(() => this.deliverPolicyInvalidations(deadline)));
+      this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 1000));
     }
   }
+  private async deliverPolicyInvalidations(deadline: number) {
+    await new PolicyInvalidations(this.ctx.storage.sql).deliver(async (row, signal) => {
+      const response = await this.env.CHANNEL.getByName(row.channel).fetch(
+        new Request(`https://channel${POLICY_INVALIDATION_PATH}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(row),
+          signal,
+        }),
+      );
+      if (!response.ok || !acknowledgesPolicyInvalidation(await response.json(), row)) throw new AuthorityUnavailable();
+    }, deadline);
+  }
+
   /** Directory reserves a random org id before calling; repeat initialization never mutates it. */
   initialize(id: string, name: string, actor: PersonActor, requestId: string): NativeResult<NativeOrganization> {
     if (!validPerson(actor) || !text(name) || !this.env.ORGANIZATION.idFromName(id).equals(this.ctx.id))
@@ -1735,6 +1741,7 @@ export class Organization extends DurableObject<Env> {
   private channelDecision(
     input: ChannelAuthorization,
     verified?: VerifiedExecution | null,
+    maximumLifetime = 2000,
   ): NativeResult<{
     actor: PersonActor | VerifiedExecution;
     deadline: number;
@@ -1770,7 +1777,7 @@ export class Organization extends DurableObject<Env> {
     if (!actor) return deny("invalid_actor");
     const now = Date.now();
     let context: PolicyContext;
-    let deadline = now + 2000;
+    let deadline = now + maximumLifetime;
     if (actor.kind === "person" && input.credentialExpiresAt !== undefined) {
       if (!Number.isFinite(input.credentialExpiresAt)) return deny("credential_expired");
       deadline = Math.min(deadline, input.credentialExpiresAt);
@@ -2027,6 +2034,36 @@ export class Organization extends DurableObject<Env> {
         input.requestId,
       );
     return result;
+  }
+
+  /** Trusted internal authority protocol; SUB is eligibility, never content or control.
+   * The absolute deadline is established after credential verification and bounded by
+   * the same fresh grant/session facts used by decide(). No token enters the lease.
+   */
+  async issueChannelLease(input: ChannelAuthorization) {
+    if (!input?.actor || typeof input.actor !== "object" || !input.resource)
+      return { ok: false as const, status: 403 as const, reason: "subscription_required", policyRevision: 0 };
+    const verified = "token" in input.actor ? await this.verifyExecution(input.actor.token) : undefined;
+    if (
+      input.action !== "channel.subscribe" ||
+      input.resource.operation !== "stream.subscribe" ||
+      input.resource.targetId !== "stream" ||
+      (!("token" in input.actor) &&
+        (!Number.isFinite(input.credentialExpiresAt) || (input.credentialExpiresAt ?? 0) <= Date.now()))
+    )
+      return { ok: false as const, status: 403 as const, reason: "subscription_required", policyRevision: 0 };
+    const result = this.channelDecision(input, verified, 5000);
+    if (!result.ok) return result;
+    return {
+      ok: true as const,
+      policyRevision: result.policyRevision,
+      value: {
+        workspace: input.resource.id,
+        generation: input.generation,
+        policyRevision: result.policyRevision,
+        leaseExpiresAt: result.value.deadline,
+      },
+    };
   }
 
   /** Managed configuration RPC: only a freshly verified native repo-admin + WM may use it.
@@ -2869,9 +2906,11 @@ export class Organization extends DurableObject<Env> {
   override async alarm() {
     try {
       this.ctx.storage.transactionSync(() => this.cleanup());
-      await this.repairDirectory();
+      await Promise.all([this.repairDirectory(), this.deliverPolicyInvalidations(Date.now() + 2000)]);
     } finally {
-      const pending = this.ctx.storage.sql.exec("SELECT person FROM directory_outbox LIMIT 1").toArray().length;
+      const pending =
+        this.ctx.storage.sql.exec("SELECT person FROM directory_outbox LIMIT 1").toArray().length ||
+        new PolicyInvalidations(this.ctx.storage.sql).pending();
       await this.ctx.storage.setAlarm(Date.now() + (pending ? 60_000 : DAY));
     }
   }

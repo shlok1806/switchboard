@@ -113,6 +113,8 @@ export interface RelayHost {
   sendTo(person: PersonName, message: DeliveryMessage): void;
   /** Sends an Interrupt to Agent `agent`'s wrapper. False when that wrapper is not connected. */
   interruptTo(agent: AgentId, message: InterruptMessage): boolean;
+  /** Additional managed lifetime predicate; never replaces policy admission. */
+  current?(eventId: string, agent: AgentId): boolean;
   /** Keeps the Durable Object working on `work` after the response. */
   waitUntil(work: Promise<unknown>): void;
 }
@@ -248,6 +250,15 @@ export class Relay {
   /** Interrupts sent to wrappers that have not answered yet, by Verdict ID. */
   private readonly waiting = new Map<string, WaitingInterrupt>();
 
+  private cancellationEpoch = 0;
+
+  /** Managed invalidation cancels waiters and fences late Jev/interrupt completions. */
+  cancelPending(): void {
+    this.cancellationEpoch++;
+    this.host.sql.exec("DELETE FROM deliveries");
+    for (const waiting of this.waiting.values()) waiting.answer("wrapper-offline");
+  }
+
   constructor(private readonly host: RelayHost) {}
 
   /** A new Event was stored. Gives its Verdicts after the current request, never in it. */
@@ -256,9 +267,12 @@ export class Relay {
     // Raw Proxy content never reaches an Agent (ADR 0005): the guard runs before anything else.
     const deliverable = agentDeliverable(event);
     if (deliverable === null) return;
+    const epoch = this.cancellationEpoch;
     this.host.waitUntil(
       Promise.resolve()
-        .then(() => this.relay(deliverable))
+        .then(() => {
+          if (epoch === this.cancellationEpoch) return this.relay(deliverable);
+        })
         .catch((error) => console.error(`Relay failed on Event ${event.id}: ${(error as Error).stack ?? error}`)),
     );
   }
@@ -285,9 +299,11 @@ export class Relay {
   }
 
   private async relay(event: AgentDeliverable): Promise<void> {
+    const epoch = this.cancellationEpoch;
     const plans = this.plan(event);
     const asked: Plan[] = [];
     for (const plan of plans) {
+      if (this.host.current && !this.host.current(event.id, plan.agent.id)) continue;
       if (plan.overlap.files.length === 0 && plan.overlap.symbols.length === 0 && plan.addressed === null) {
         this.record(event, plan, {
           option: "drop",
@@ -301,13 +317,18 @@ export class Relay {
     // Waiting on a wrapper to type an Interrupt does not hold up other Jev calls.
     await Promise.all(
       asked.map((plan) =>
-        this.calls.run(() => this.ask(event, plan)).then((decision) => this.deliver(event, plan, decision)),
+        this.calls
+          .run(() => (epoch === this.cancellationEpoch ? this.ask(event, plan) : Promise.resolve(undefined)))
+          .then((decision) => {
+            if (decision && epoch === this.cancellationEpoch) return this.deliver(event, plan, decision);
+          }),
       ),
     );
   }
 
   /** Asks Jev for one Agent and applies the threshold. Never rejects: without an answer the Event is Queued. */
-  private async ask(event: AgentDeliverable, plan: Plan): Promise<Decision> {
+  private async ask(event: AgentDeliverable, plan: Plan): Promise<Decision | undefined> {
+    if (this.host.current && !this.host.current(event.id, plan.agent.id)) return;
     const jev = this.host.jev();
     const started = Date.now();
     let answer: JevAnswer;
@@ -356,12 +377,15 @@ export class Relay {
    * session when it can be, else it becomes a Queue labelled with why.
    */
   private async deliver(event: AgentDeliverable, plan: Plan, decision: Decision): Promise<void> {
+    if (this.host.current && !this.host.current(event.id, plan.agent.id)) return;
     if (decision.option !== "interrupt") {
       this.record(event, plan, decision);
       return;
     }
     const id = crypto.randomUUID();
+    const epoch = this.cancellationEpoch;
     const outcome = await this.interrupt(plan.agent, this.delivery(id, event, plan, decision));
+    if (epoch !== this.cancellationEpoch) return;
     this.record(
       event,
       plan,
@@ -377,6 +401,7 @@ export class Relay {
    * typed it. Returns why not when it could not be sent or was not typed.
    */
   private async interrupt(agent: Agent, delivery: Delivery): Promise<"typed" | DowngradeReason> {
+    if (this.host.current && !this.host.current(delivery.event, agent.id)) return "wrapper-offline";
     if (agent.presence === "paused") return "paused";
     if (!agent.canReceiveInterrupts) return "cli-cannot-interrupt";
     const { sql } = this.host;
@@ -431,6 +456,7 @@ export class Relay {
   }
 
   private record(event: AgentDeliverable, plan: Plan, decision: Decision, id: string = crypto.randomUUID()): void {
+    if (this.host.current && !this.host.current(event.id, plan.agent.id)) return;
     const verdict: Verdict = {
       event: event.id,
       agent: plan.agent.id,
@@ -454,6 +480,7 @@ export class Relay {
 
   /** Keeps a Delivery until the Agent's wrapper has it, and pushes it there now. */
   private queue(agent: Agent, delivery: Delivery): void {
+    if (this.host.current && !this.host.current(delivery.event, agent.id)) return;
     const { sql } = this.host;
     sql.exec(
       "INSERT INTO deliveries (id, agent, seq, data) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
