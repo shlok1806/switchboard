@@ -400,10 +400,8 @@ function InviteForm({ org, workspaces, done }: { org: string; workspaces: { id: 
 export function AgentsPage({ org }: { org: string }) {
   const source = useOrgSource();
   const [meta] = useOrganization(org);
-  const [listed, reload] = useLoad(async () => {
-    const [items, meta] = await Promise.all([source.agents(org), source.organization(org)]);
-    return { items, policyRevision: meta.policyRevision };
-  }, [source, org]);
+  // The list and the revision it was read at come from one read, for the changes' If-Match.
+  const [listed, reload] = useLoad(() => source.agents(org), [source, org]);
   const agents: Loaded<AgentPrincipal[]> = listed.state === "ready" ? { state: "ready", value: listed.value.items } : listed;
   const [members] = useLoad(() => source.members(org).catch(() => null), [source, org]);
   const profiles = members.state === "ready" ? members.value?.profiles : undefined;
@@ -541,17 +539,11 @@ function SponsorDialog({ org, open, onOpenChange, done }: { org: string; open: b
   );
 }
 
-/** Your Person ID, which the roster of any Workspace you can see names. */
-async function myPersonId(source: ReturnType<typeof useOrgSource>, org: string): Promise<string> {
-  const workspaces = await source.workspaces(org);
-  for (const w of workspaces.items) {
-    try {
-      return (await source.roster(w.id)).roster.you.personId;
-    } catch {
-      // try the next one
-    }
-  }
-  throw new OrgError(400, "join_a_workspace_first");
+/** Your Person ID, which the Organization list names. */
+async function myPersonId(source: ReturnType<typeof useOrgSource>, _org: string): Promise<string> {
+  const you = (await source.organizations()).you;
+  if (!you) throw new OrgError(400, "unknown_person");
+  return you.personId;
 }
 
 /* ── Audit log ──────────────────────────────────────────────────── */

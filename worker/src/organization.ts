@@ -572,14 +572,24 @@ export class Organization extends DurableObject<Env> {
       : null;
     const seesAgents = yours.includes("agent.view") || administrator(state, actor.personId);
     const principals = this.ctx.storage.sql
-      .exec<{ body: string }>("SELECT body FROM principals ORDER BY id LIMIT 500")
+      .exec<{ body: string }>("SELECT body FROM principals ORDER BY id")
       .toArray()
       .map((row) => JSON.parse(row.body) as AgentPrincipal);
+    // This Workspace's runs, newest first; an Organization's older runs never crowd them out.
     const executions = this.ctx.storage.sql
-      .exec<{ body: string }>("SELECT body FROM executions ORDER BY id LIMIT 2000")
+      .exec<{ body: string }>(
+        "SELECT body FROM executions WHERE json_extract(body,'$.workspaceId')=? ORDER BY json_extract(body,'$.startedAt') DESC LIMIT 2000",
+        workspaceId,
+      )
       .toArray()
       .map((row) => JSON.parse(row.body) as AgentExecution)
-      .filter((e) => e.workspaceId === workspaceId);
+      // The roster shows a run, not the CLI session or legacy Channel identity behind it.
+      .map(({ sessionReference: _s, legacyAgentId: _a, legacyChannel: _c, ...run }) => run);
+    // The same gates `mutateIdentity` applies to grant and execution commands.
+    const permits = (action: string) =>
+      decide(actor, action, resource, this.context(state, actor, workspaceId, false, true)).decision === "allow";
+    const grantAuthority = permits("agent.grant.manage");
+    const revokeAuthority = permits("agent.execution.revoke");
     const agents = principals
       .map((principal) => ({ principal, grant: this.grantFor(principal.id, workspaceId) ?? null }))
       .filter(
@@ -587,21 +597,25 @@ export class Organization extends DurableObject<Env> {
       )
       .map(({ principal, grant }) => {
         const manages = managesPrincipal(state, actor.personId, principal);
-        const sponsorActions =
-          principal.sponsor.kind === "organization"
-            ? principal.sponsor.id === state.organization.id
-              ? organizationCeiling
-              : []
-            : humanActions(state, principal.sponsor.id, workspaceId);
+        // grant.put accepts an action when effectiveActions allows it and the caller holds it.
         const grantable =
-          manages && yours.includes("agent.grant.manage") && principal.status === "active"
-            ? DELEGABLE_ACTIONS.filter(
-                (a) =>
-                  organizationCeiling.includes(a) &&
-                  workspaceCeiling.includes(a) &&
-                  sponsorActions.includes(a) &&
-                  yours.includes(a),
-              )
+          manages && grantAuthority && principal.status === "active"
+            ? effectiveActions(
+                state,
+                principal,
+                {
+                  principalId: principal.id,
+                  workspaceId,
+                  actions: DELEGABLE_ACTIONS,
+                  constraints: {},
+                  grantedBy: actor.personId,
+                  expiresAt: now + 1,
+                  policyRevision: state.organization.policyRevision,
+                },
+                organizationCeiling,
+                workspaceCeiling,
+                now,
+              ).filter((a) => yours.includes(a))
             : null;
         return {
           principal,
@@ -609,6 +623,8 @@ export class Organization extends DurableObject<Env> {
           grant,
           effective: grant ? effectiveActions(state, principal, grant, organizationCeiling, workspaceCeiling, now) : [],
           grantable,
+          /** grant.revoke and execution.revoke, as the mutation path would decide them. */
+          may: { revokeGrant: manages && grantAuthority, revokeExecutions: manages && revokeAuthority },
           executions: executions
             .filter((e) => e.principalId === principal.id)
             .filter((e) => seesAgents || manages || e.ownerPersonId === actor.personId)

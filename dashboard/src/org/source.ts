@@ -42,6 +42,8 @@ export interface RosterAgent {
   effective: string[];
   /** Exactly what you may grant it here; null when you may not change its grant. */
   grantable: string[] | null;
+  /** What the Worker would let you revoke here, decided as the revocation itself would be. */
+  may: { revokeGrant: boolean; revokeExecutions: boolean };
   executions: AgentExecution[];
 }
 
@@ -61,6 +63,8 @@ export interface Page<T> {
   cursor: string | null;
   policyRevision: number;
   profiles?: Profiles;
+  /** On the Organization list only: who you are. */
+  you?: { personId: string };
 }
 
 /** A refusal from the Worker, with its reason code (`resource_denied`, `stale_revision`…). */
@@ -107,10 +111,17 @@ export interface OrgSource {
   setWorkspaceRole(workspaceId: string, personId: string, role: WorkspaceRole, reason: string, revision: number): Promise<void>;
   revokeWorkspaceMember(workspaceId: string, personId: string, revision: number): Promise<void>;
   roster(workspaceId: string): Promise<{ roster: Roster; profiles: Profiles }>;
-  agents(orgId: string): Promise<AgentPrincipal[]>;
+  agents(orgId: string): Promise<{ items: AgentPrincipal[]; policyRevision: number }>;
   sponsorAgent(orgId: string, displayName: string, sponsor: AgentPrincipal["sponsor"]): Promise<AgentPrincipal>;
   setAgentStatus(orgId: string, principal: AgentPrincipal, status: AgentPrincipal["status"], revision: number): Promise<void>;
-  putGrant(workspaceId: string, principalId: string, actions: string[], expiresAt: number, revision: number): Promise<void>;
+  putGrant(
+    workspaceId: string,
+    principalId: string,
+    actions: string[],
+    expiresAt: number,
+    revision: number,
+    constraints?: AgentGrant["constraints"],
+  ): Promise<void>;
   revokeGrant(workspaceId: string, principalId: string, revision: number): Promise<void>;
   revokeExecution(executionId: string, revision: number): Promise<void>;
   audit(orgId: string, cursor?: string): Promise<Page<AdminAuditRecord>>;
@@ -204,8 +215,8 @@ export class HttpOrgSource implements OrgSource {
     const r = await this.call<{ value: Roster; profiles: Profiles }>(`/workspaces/${encodeURIComponent(workspaceId)}/roster`);
     return { roster: r.value, profiles: r.profiles };
   }
-  async agents(orgId: string) {
-    return (await this.call<{ items: AgentPrincipal[] }>(`/organizations/${encodeURIComponent(orgId)}/agents`)).items;
+  agents(orgId: string) {
+    return this.call<{ items: AgentPrincipal[]; policyRevision: number }>(`/organizations/${encodeURIComponent(orgId)}/agents`);
   }
   async sponsorAgent(orgId: string, displayName: string, sponsor: AgentPrincipal["sponsor"]) {
     const r = await this.call<{ value: { principal: AgentPrincipal } }>(`/organizations/${encodeURIComponent(orgId)}/agents`, {
@@ -221,10 +232,10 @@ export class HttpOrgSource implements OrgSource {
       revision,
     });
   }
-  async putGrant(workspaceId: string, principalId: string, actions: string[], expiresAt: number, revision: number) {
+  async putGrant(workspaceId: string, principalId: string, actions: string[], expiresAt: number, revision: number, constraints?: AgentGrant["constraints"]) {
     await this.call(`/workspaces/${encodeURIComponent(workspaceId)}/grants/${encodeURIComponent(principalId)}`, {
       method: "PUT",
-      body: { actions, expiresAt },
+      body: { actions, expiresAt, ...(constraints ? { constraints } : {}) },
       revision,
     });
   }

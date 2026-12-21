@@ -108,6 +108,29 @@ describe("the Workspace page", () => {
   });
 });
 
+describe("revocation and constraints, as the Worker decides them", () => {
+  it("offers a contributor no Revoke on runs of an agent they do not manage", async () => {
+    open(`#/org/${A}/w/${encodeURIComponent(OPS)}`, new MockOrgSource("bob"));
+    const agent = await screen.findByRole("listitem", { name: "ops-helper" });
+    expect(within(agent).getByRole("table", { name: "Runs of ops-helper" })).toBeTruthy();
+    expect(within(agent).queryByRole("button", { name: "Revoke" })).toBeNull();
+  });
+
+  it("keeps a grant's constraint when its grant is edited, so an edit never widens it", async () => {
+    const source = open(`#/org/${A}/w/${encodeURIComponent(`${A}:fin`)}`);
+    const put = vi.spyOn(source, "putGrant");
+    const agent = await screen.findByRole("listitem", { name: "ledger-reviewer" });
+    fireEvent.click(within(agent).getByRole("button", { name: "Edit grant" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/A constraint narrows this grant/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save grant" }));
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(put.mock.calls[0]?.[5]).toEqual({ actions: ["task.read"] });
+    const { roster } = await source.roster(`${A}:fin`);
+    expect(roster.agents?.find((a) => a.principal.displayName === "ledger-reviewer")?.effective).toEqual(["task.read"]);
+  });
+});
+
 describe("the Organization pages", () => {
   it("say an Organization you are not in does not exist, without its tabs", async () => {
     open(`#/org/${A}`, new MockOrgSource("dave"));

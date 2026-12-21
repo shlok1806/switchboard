@@ -182,7 +182,6 @@ export function WorkspacePage({ org, workspace }: { org: string; workspace: stri
                   agent={a}
                   profiles={profiles}
                   me={me}
-                  canRevokeRuns={roster.you.actions.includes("agent.execution.revoke")}
                   onEdit={() => setEditing(a)}
                   onRevokeGrant={() =>
                     ask({
@@ -263,7 +262,6 @@ function AgentCard({
   agent: a,
   profiles,
   me,
-  canRevokeRuns,
   onEdit,
   onRevokeGrant,
   onRevokeRun,
@@ -271,7 +269,6 @@ function AgentCard({
   agent: RosterAgent;
   profiles: Profiles;
   me: string;
-  canRevokeRuns: boolean;
   onEdit: () => void;
   onRevokeGrant: () => void;
   onRevokeRun: (id: string) => void;
@@ -293,7 +290,7 @@ function AgentCard({
               {a.grant ? "Edit grant" : "Grant access"}
             </Button>
           )}
-          {a.grant && a.manages && a.grantable && (
+          {a.grant && a.may.revokeGrant && (
             <Button size="sm" variant="ghost" onClick={onRevokeGrant}>
               Revoke grant
             </Button>
@@ -343,7 +340,7 @@ function AgentCard({
                 <Tag tone={e.status === "active" ? "plain" : "quiet"}>{e.status}</Tag>
               </Cell>
               <Cell className="text-right">
-                {e.status === "active" && (canRevokeRuns || e.ownerPersonId === me || a.manages) && (
+                {e.status === "active" && a.may.revokeExecutions && (
                   <Button size="sm" variant="ghost" onClick={() => onRevokeRun(e.id)}>
                     Revoke
                   </Button>
@@ -376,10 +373,13 @@ function GrantEditor({
   const [days, setDays] = useState(7);
   const { busy, run } = useChange(done);
   const dropped = (agent.grant?.actions ?? []).filter((a) => !offered.includes(a));
+  // A grant narrowed by a constraint stays at least as narrow: an edit never widens it unseen.
+  const narrowed = agent.grant?.constraints.actions;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const label = `${agent.principal.displayName} granted ${picked.length} action${picked.length === 1 ? "" : "s"}`;
-    if (await run(label, async () => source.putGrant(workspace, agent.principal.id, picked, Date.now() + days * DAY, await revision()))) onClose();
+    const constraints = narrowed ? { actions: narrowed.filter((a) => picked.includes(a)) } : undefined;
+    if (await run(label, async () => source.putGrant(workspace, agent.principal.id, picked, Date.now() + days * DAY, await revision(), constraints))) onClose();
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -409,6 +409,12 @@ function GrantEditor({
                 </label>
               ))}
             </fieldset>
+          )}
+          {narrowed && (
+            <p className="text-small text-ink-3">
+              A constraint narrows this grant to {narrowed.length ? narrowed.map(actionLabel).join(", ") : "nothing"}. It is kept: an action added here outside
+              it stays inactive.
+            </p>
           )}
           {dropped.length > 0 && (
             <p className="text-small text-ink-3">Saving drops {dropped.map(actionLabel).join(", ")}: no longer something you may grant here.</p>

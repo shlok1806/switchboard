@@ -100,8 +100,10 @@ function Root() {
     try {
       const after = sessionStorage.getItem("switchboard.afterSignIn");
       if (after) {
+        // Only native sign-in's landing page, `/`, returns there; an abandoned sign-in is forgotten.
         sessionStorage.removeItem("switchboard.afterSignIn");
-        if (!window.location.hash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${after}`);
+        if (window.location.pathname === "/" && !window.location.hash)
+          window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${after}`);
       }
     } catch {
       // storage blocked: nothing to return to

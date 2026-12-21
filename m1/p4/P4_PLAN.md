@@ -21,3 +21,22 @@ Owner direction (Dec 21, 2026): Claude implements P4 on `bot/m1-p4-management-ui
 - No P3 consent UI: those routes are not on bulletin.
 - No generic Tasks, no billing, SSO or SCIM.
 - No change to any authorization rule.
+
+## Log
+- **Dec 21, 2026, M1-P4-1..4:** S1–S5 built. Gate: Worker 580 passed / 2 skipped, Dashboard 257, CLI 717; lint, typecheck, build and 253 screenshots passed. D5 holds (only new test files).
+- **Independent review** (fresh context, read-only), fixed in M1-P4-5:
+  1. `grantable` was gated on Workspace actions, not `decide()`, so it understated what an Organization admin may grant. It now uses the same `decide()` gate and `effectiveActions` as `grant.put`, and a test covers an admin who only contributes.
+  2. The UI decided "Revoke run" itself, and wrongly. The roster now carries `may.revokeGrant` and `may.revokeExecutions`, decided as `grant.revoke` and `execution.revoke` decide them.
+  3. The grant editor dropped a grant's constraints, which widened it. Edits now keep the constraint, narrowed to the picked actions, and say so.
+  4. The roster's execution read was an Organization-wide `LIMIT 2000` by ID. It now filters by Workspace in SQL and returns newest first. The principal read is no longer capped at 500.
+  5. Roster runs no longer carry `sessionReference`, `legacyAgentId` or `legacyChannel`.
+  - Nits fixed:
+    - The Agents page sends the catalog's own revision.
+    - The Organization list names the caller (`you.personId`), so sponsoring no longer probes rosters, which had written denial audit records.
+    - The post-sign-in return to `#/org` applies only at `/`.
+- **Gate after the fixes:** Worker 583 passed / 2 skipped, Dashboard 259; lint, typecheck and build passed; 74 screenshots (Organization pages plus Now and Settings). CLI unchanged since its 717/717 run.
+
+## Open questions for the owner
+- **Q1:** Should a Workspace viewer or contributor (`agent.view`) see an agent's grant (actions, constraints, expiry, `grantedBy`) and the GitHub logins of the people who started its runs? The roster shows these today, while `GET /grants/:pid` needs grant authority. This is the SPEC's "permissions-visible roster" as read here; narrow it if not intended.
+- **Q2:** The Worker rewrites every 403 to `resource_denied`, so the Dashboard cannot say *why* a grant was refused (for example `delegation_denied`). Keep that as it is (no leak), or allow specific reasons for callers already authorized to see the resource?
+- **Not covered yet:** No live sign-in check against a deployed Worker (no deploys). The area has only run against the demo data and the Worker test pool.

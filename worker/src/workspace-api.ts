@@ -100,7 +100,9 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
     if (collection === "organizations" && !id) {
       if (request.method === "GET") {
         const result = await directory.organizations(actor, after);
-        return page(result.organizations, result.next);
+        // P4: the caller's own Person ID, so the Dashboard can name them as an agent's sponsor.
+        const listed = (await (await page(result.organizations, result.next)).json()) as Record<string, unknown>;
+        return reply({ ...listed, you: { personId: actor.personId } });
       }
       if (
         request.method === "POST" &&

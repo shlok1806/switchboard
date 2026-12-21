@@ -223,7 +223,7 @@ function seed(): World {
         principalId: reviewer.id,
         workspaceId: fin,
         actions: ["task.read", "channel.update.read"],
-        constraints: {},
+        constraints: { actions: ["task.read"] },
         grantedBy: p.alice.personId,
         expiresAt: T0 + 3 * DAY,
         policyRevision: 8,
@@ -329,7 +329,7 @@ export class MockOrgSource implements OrgSource {
 
   async organizations() {
     const items = this.world.orgs.filter((o) => this.orgRole(o.id));
-    return { items, cursor: null, policyRevision: 0 };
+    return { items, cursor: null, policyRevision: 0, you: { personId: this.me } };
   }
   async createOrganization(name: string) {
     const o: NativeOrganization = { id: crypto.randomUUID(), name, status: "active", createdAt: Date.now(), policyRevision: 1 };
@@ -451,7 +451,8 @@ export class MockOrgSource implements OrgSource {
         DELEGABLE.includes(a) &&
         (this.world.ceilings[orgId] ?? []).includes(a) &&
         (this.world.ceilings[g.workspaceId] ?? []).includes(a) &&
-        sponsor.includes(a),
+        sponsor.includes(a) &&
+        (g.constraints.actions === undefined || g.constraints.actions.includes(a)),
     );
   }
   async roster(workspaceId: string) {
@@ -485,7 +486,7 @@ export class MockOrgSource implements OrgSource {
           grant,
           effective: grant ? this.effective(principal, grant) : [],
           grantable:
-            manages && yours.includes("agent.grant.manage") && principal.status === "active"
+            manages && (this.admin(orgId) || yours.includes("agent.grant.manage")) && principal.status === "active"
               ? DELEGABLE.filter(
                   (a) =>
                     (this.world.ceilings[orgId] ?? []).includes(a) &&
@@ -494,6 +495,10 @@ export class MockOrgSource implements OrgSource {
                     yours.includes(a),
                 )
               : null,
+          may: {
+            revokeGrant: manages && (this.admin(orgId) || yours.includes("agent.grant.manage")),
+            revokeExecutions: manages && (this.admin(orgId) || yours.includes("agent.execution.revoke")),
+          },
           executions: this.world.executions
             .filter((e) => e.principalId === principal.id && e.workspaceId === workspaceId)
             .filter((e) => seesAgents || manages || e.ownerPersonId === this.me)
@@ -517,11 +522,12 @@ export class MockOrgSource implements OrgSource {
   }
   async agents(orgId: string) {
     this.org(orgId);
-    return this.world.principals.filter(
+    const items = this.world.principals.filter(
       (p) =>
         p.organizationId === orgId &&
         (this.manages(p) || this.world.grants.some((g) => g.principalId === p.id && this.actions(g.workspaceId).includes("agent.view"))),
     );
+    return { items, policyRevision: this.world.revision[orgId] ?? 0 };
   }
   async sponsorAgent(orgId: string, displayName: string, sponsor: AgentPrincipal["sponsor"]) {
     this.org(orgId);
@@ -551,7 +557,14 @@ export class MockOrgSource implements OrgSource {
     p.status = status;
     this.record(orgId, "agent.register", "allow", `principal ${status}`, orgId, { kind: "principal", id: p.id });
   }
-  async putGrant(workspaceId: string, principalId: string, actions: string[], expiresAt: number, revision: number) {
+  async putGrant(
+    workspaceId: string,
+    principalId: string,
+    actions: string[],
+    expiresAt: number,
+    revision: number,
+    constraints: AgentGrant["constraints"] = {},
+  ) {
     const w = this.ws(workspaceId);
     const entry = (await this.roster(workspaceId)).roster.agents?.find((a) => a.principal.id === principalId);
     if (!entry?.grantable) this.deny(w.organizationId, "agent.grant.manage", 403, "sponsor_authority_required", workspaceId);
@@ -562,7 +575,7 @@ export class MockOrgSource implements OrgSource {
       principalId,
       workspaceId,
       actions,
-      constraints: {},
+      constraints,
       grantedBy: this.me,
       expiresAt,
       policyRevision: this.world.revision[w.organizationId] ?? 0,
@@ -572,8 +585,7 @@ export class MockOrgSource implements OrgSource {
   async revokeGrant(workspaceId: string, principalId: string, revision: number) {
     const w = this.ws(workspaceId);
     const entry = (await this.roster(workspaceId)).roster.agents?.find((a) => a.principal.id === principalId);
-    if (!entry?.manages || !this.actions(workspaceId).includes("agent.grant.manage"))
-      this.deny(w.organizationId, "agent.grant.manage", 403, "sponsor_authority_required", workspaceId);
+    if (!entry?.may.revokeGrant) this.deny(w.organizationId, "agent.grant.manage", 403, "sponsor_authority_required", workspaceId);
     this.bump(w.organizationId, revision);
     this.world.grants = this.world.grants.filter((g) => !(g.principalId === principalId && g.workspaceId === workspaceId));
     this.record(w.organizationId, "agent.grant.manage", "allow", "grant revoked", workspaceId, { kind: "principal", id: principalId });
@@ -582,7 +594,9 @@ export class MockOrgSource implements OrgSource {
     const e = this.world.executions.find((x) => x.id === executionId);
     if (!e) throw new OrgError(404, "resource_denied");
     const w = this.ws(e.workspaceId);
-    const allowed = e.ownerPersonId === this.me || this.actions(e.workspaceId).includes("agent.execution.revoke");
+    // As the Worker: the run's agent must be one you manage, with revocation authority here.
+    const principal = this.world.principals.find((p) => p.id === e.principalId);
+    const allowed = !!principal && this.manages(principal) && (this.admin(w.organizationId) || this.actions(e.workspaceId).includes("agent.execution.revoke"));
     if (!allowed) this.deny(w.organizationId, "agent.execution.revoke", 403, "resource_denied", e.workspaceId);
     this.bump(w.organizationId, revision);
     e.status = "revoked";

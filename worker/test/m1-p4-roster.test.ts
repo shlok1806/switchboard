@@ -194,6 +194,54 @@ describe("P4 workspace roster", () => {
   });
 });
 
+describe("P4 roster agrees with the mutation path", () => {
+  it("offers an Organization admin who only contributes here what grant.put accepts from them", async () => {
+    value(
+      await mutate({
+        kind: "organization.member",
+        personId: carol.actor.personId,
+        role: "admin",
+        status: "active",
+      }),
+    );
+    await assign(carol, operations, "contributor");
+    const agent = (await roster(operations, carol)).body.value.agents?.find((a) => a.principal.id === helper.id);
+    expect(agent?.grantable?.sort()).toEqual([...CONTRIBUTOR_ACTIONS].sort());
+    const put = await api(`/workspaces/${operations.id}/grants/${helper.id}`, carol, "PUT", {
+      actions: agent?.grantable,
+      expiresAt: Date.now() + DAY,
+    });
+    expect(put.status).toBe(200);
+  });
+
+  it("says who may revoke runs and grants exactly as the server decides, and hides session identities", async () => {
+    const started = await api(`/workspaces/${operations.id}/executions`, alice, "POST", {
+      principalId: helper.id,
+      cli: "codex",
+      mode: "direct",
+    });
+    expect(started.status).toBe(200);
+    type Agent = { may: { revokeGrant: boolean; revokeExecutions: boolean }; executions: Record<string, unknown>[] };
+    const of = async (who: Person) =>
+      (await roster(operations, who)).body.value.agents?.find((a) => a.principal.id === helper.id) as unknown as Agent;
+    expect((await of(alice)).may).toEqual({ revokeGrant: true, revokeExecutions: true });
+    const bobs = await of(bob);
+    expect(bobs.may).toEqual({ revokeGrant: false, revokeExecutions: false });
+    for (const run of bobs.executions) {
+      expect(run).not.toHaveProperty("sessionReference");
+      expect(run).not.toHaveProperty("legacyAgentId");
+      expect(run).not.toHaveProperty("legacyChannel");
+    }
+    const id = bobs.executions[0]?.id as string;
+    expect((await api(`/executions/${id}`, bob, "DELETE")).status).not.toBe(200);
+  });
+
+  it("names the caller's own Person in the Organization list", async () => {
+    const response = await api("/organizations", bob);
+    expect(((await response.json()) as { you: { personId: string } }).you.personId).toBe(bob.actor.personId);
+  });
+});
+
 describe("P4 invitations and member names", () => {
   it("lists pending invitations only to a member manager", async () => {
     value(await mutate({ kind: "invitation.create", githubId: dave.actor.githubId, organizationRole: "member" }));
