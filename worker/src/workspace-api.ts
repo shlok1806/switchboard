@@ -173,13 +173,21 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
       if (sub === "audit" && collection === "organizations") {
         if (after && !/^\d+:[0-9a-f-]{36}$/.test(after)) return error(400, "invalid_cursor");
         const records = await org.auditRecords(actor, Number(after.split(":")[0] || 0), after.split(":")[1] ?? "");
-        return records
-          ? page(
-              records,
-              records.length === 100 ? `${records.at(-1)?.timestamp}:${records.at(-1)?.id}` : null,
-              revision,
-            )
-          : error(404, "resource_denied");
+        if (!records) return error(404, "resource_denied");
+        const response = await page(
+          records,
+          records.length === 100 ? `${records.at(-1)?.timestamp}:${records.at(-1)?.id}` : null,
+          revision,
+        );
+        // P4: names for the People in the records, once the Organization has authorized the read.
+        const ids = records.flatMap((r) => [
+          ...(r.actor.kind === "person" ? [r.actor.personId] : []),
+          ...(r.target?.kind === "person" ? [r.target.id] : []),
+        ]);
+        return reply({
+          ...((await response.json()) as Record<string, unknown>),
+          profiles: await directory.profiles(ids),
+        });
       }
       // P4 read-only management views; the Organization authorizes, the directory only names.
       if (collection === "workspaces" && sub === "roster") {

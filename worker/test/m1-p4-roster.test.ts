@@ -205,6 +205,24 @@ describe("P4 invitations and member names", () => {
     expect((await api(`/organizations/${org.id}/invitations`, dave)).status).toBe(404);
   });
 
+  it("names the People in audit records, and keeps the log from a member", async () => {
+    const response = await api(`/organizations/${org.id}/audit`, alice);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      items: { actor: { kind: string; personId?: string }; target?: { kind: string; id: string } }[];
+      profiles: Record<string, { login: string }>;
+    };
+    const named = new Set(
+      body.items.flatMap((r) => [
+        ...(r.actor.personId ? [r.actor.personId] : []),
+        ...(r.target?.kind === "person" ? [r.target.id] : []),
+      ]),
+    );
+    expect(named.has(bob.actor.personId)).toBe(true);
+    for (const id of named) expect(body.profiles[id]?.login).toBeTruthy();
+    expect((await api(`/organizations/${org.id}/audit`, bob)).status).toBe(404);
+  });
+
   it("names listed members by their GitHub login without changing the listed items", async () => {
     const response = await api(`/organizations/${org.id}/members`, alice);
     expect(response.status).toBe(200);
