@@ -2613,3 +2613,38 @@ D5: no 0bfb31f test changed (only the pinned R16 file differs from bulletin). In
 - **B4a-4 Outbound recipient checks W10–W18:** SafeAgent projections and a lease check at send, including `reload` (W11).
 - **B4a-5 Host transport (R20):** authenticated Host dispatch, local deduplication, expiry and receipts; Host register/remove/allow, stop/pause/resume, default Host and registration linkage.
 - **B4a-6 Adversarial real-handler matrices** across B4a-1…5, plus retention of `m1_agent_executions` alongside upstream Agent pruning (D4).
+
+### B4a-1 — eligibility lease renewal, reclaim and measured revocation (M1-P3-74)
+
+**Design decision: renewal by non-secret reference.**
+- A lease lasts at most decision-time + 5,000 ms, so live sockets must renew. The Channel never holds a credential, so renewal cannot re-present one.
+- `issueChannelLease` returns, beside the lease (never in it; the lease keeps exactly its four fields), a `LeaseSubject`:
+  - an execution's `executionId`, `credentialId` and `credentialGeneration`; or
+  - a Person's `personId`, `githubId` and `sessionExpiresAt`.
+- `Organization.renewChannelLease` re-decides from that subject with a fresh `channelDecision` (same action, operation, target and binding checks as issuance).
+- An execution renewal goes through `verifyCredentialReference`. That is every check `verifyExecution` makes except the secret: the credential row, generation equal to the execution's current one, expiry, the execution, principal and grant, a linked legacy association, and nonempty effective actions. `verifyExecution` now calls the same function after its secret check, so the two cannot drift apart. Rotation or revocation ends renewal.
+- A Person renewal re-checks the directory association that every native request is checked against, and is capped by the session's own expiry.
+- This is as strong as re-presenting the credential. Native sessions are stateless signed tokens with no server-side revocation, so the only server-side facts are association and membership, and both are re-checked. An execution's secret was proven at admission, and its generation binds the reference to that exact credential.
+
+**Channel.**
+- A managed socket's attachment carries `managedLease` (the field every send already checks), `managedSubject` and `managedChannel`. Attachments survive hibernation, so a woken Channel needs nothing else.
+- The `stream-leases` alarm job (`renewManagedLeases`, private) reclaims any socket whose lease is no longer current (expired, stale generation or Workspace, or below the revision floor). It drops the lease first, then closes with 4403.
+- It renews every lease within 2,500 ms of expiry. All renewals start concurrently, each bounded by its own lease's remaining time.
+- A reply is applied only if the socket still holds the same lease and `leaseReplaces` holds against that moment's binding and revision floor: both leases current, same Workspace and generation, no step back in policy. Renewal never revives an expired lease (the client reconnects) and never outruns a fence.
+- A refusal reclaims the socket. An unavailable authority leaves the lease to lapse on its own deadline; retries are at least 250 ms apart.
+
+**Completed revocation.**
+- A revocation is complete for live streams when the Channel acknowledges the fence. The floor rises, so every lease from an older revision fails `streamLeaseCurrent` at once, and sockets close with 4403.
+- At the latest it is complete when every pre-commit lease has expired (at most commit + 5,000 ms), even if every push is lost.
+- Measured: a real grant revocation fences the Channel and closes its socket within 2,000 ms of the commit (`managed-lease-renewal.test.ts`, "revocation reaches live streams within two seconds of commit").
+
+**Scope move.** The R22 Directive provenance lifecycle (prepare, ack, recovery) belongs where managed Directive sends open. It moves to B4a-4 (outbound recipient checks), where it can be tested on a real recipient.
+
+**Tests.** New file `worker/test/managed-lease-renewal.test.ts`, 18 cases:
+- Organization renewal: by reference; after rotation, execution revocation or grant revocation; five tampered references; Person session and cap; other operation, target, action or generation.
+- `leaseReplaces` ordering.
+- The Channel job on real accepted WebSockets: renews from the attachment alone and schedules the next run; reclaims an expired lease; reclaims on refusal; respects a fence; leaves legacy sockets alone.
+- The measured revocation.
+- Mutation checks: removing the credential-generation binding fails the tampered-generation case; letting renewal revive an expired lease fails the ordering case.
+
+**Gate and D5.** Worker 2380 passed / 0 failed / 2 skipped; lint and typecheck exit 0. D5: of the tests present at 0bfb31f, only R16 differs from bulletin (dea88ed). No existing assertion changed; the WIP test pinning the lease's four fields is untouched. No CLI or Dashboard change.

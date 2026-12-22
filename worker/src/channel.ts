@@ -34,7 +34,14 @@ import { commitRegistration, RegistrationEffects, RegistrationRefused } from "./
 import { IntentConflict, InvalidIntent, RegistrationIntents, registrationIntentRequest } from "./registration-intents";
 import type { RegistrationProof } from "./registration-protocol";
 import type { RegistrationAcknowledgement } from "./registration-reservations";
-import { type StreamLease, streamLeaseCurrent } from "./stream-lease";
+import {
+  type HeldLease,
+  LEASE_RENEW_AHEAD_MS,
+  type LeaseSubject,
+  leaseReplaces,
+  type StreamLease,
+  streamLeaseCurrent,
+} from "./stream-lease";
 // One Durable Object per Channel (ADR 0004), and one Channel per GitHub repo,
 // named by `owner/repo` (ADR 0007). It owns the Channel's Persons, who may join
 // (write access to the repo, and the Agent tokens), its append-only Event stream
@@ -918,6 +925,7 @@ export class Channel extends DurableObject<Env> {
       if (due.has("members")) await this.recheckMembers();
       if (due.has("hosts")) await this.hosts.alarm();
       if (due.has("directives")) await this.directives.alarm();
+      if (due.has("stream-leases")) await this.renewManagedLeases();
     } finally {
       await this.alarms.arm();
     }
@@ -1129,6 +1137,89 @@ export class Channel extends DurableObject<Env> {
     state: string;
   } {
     return { ...this.binding };
+  }
+
+  /**
+   * B4a-1: keeps every admitted managed socket's eligibility fresh, and reclaims sockets whose
+   * lease lapsed. Each renewal is a fresh Organization decision from the socket's subject
+   * reference, all started concurrently and each bounded by its own lease's remaining time.
+   * A reply is applied only if the socket still holds the same, still-current lease and the
+   * result is current against this moment's binding and revision floor: renewal never revives
+   * an expired lease (the client reconnects) and never outruns an invalidation. A denial closes
+   * the socket with 4403; an unavailable authority leaves the lease to lapse on its own.
+   */
+  private async renewManagedLeases(now = Date.now()): Promise<void> {
+    const binding = this.binding;
+    const workspace = binding.workspace;
+    const organizationId = workspace ? workspaceParent(workspace) : null;
+    if (binding.state !== "linked" || binding.version !== 1 || !workspace || !organizationId) return;
+    const floor = () => new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(workspace);
+    const reclaim = (ws: WebSocket) => {
+      // Drop the lease first: a reclaimed socket is never renewed or reclaimed again.
+      note(ws, { managedLease: undefined, managedSubject: undefined, managedChannel: undefined });
+      try {
+        ws.close(4403, "Stream eligibility ended.");
+      } catch {
+        /* Already closed. */
+      }
+    };
+    const due: { ws: WebSocket; held: HeldLease & { channel: string } }[] = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const held = heldLease(ws);
+      if (!held) continue;
+      if (!streamLeaseCurrent(held.lease, binding, floor(), now)) reclaim(ws);
+      else if (held.lease.leaseExpiresAt - now <= LEASE_RENEW_AHEAD_MS) due.push({ ws, held });
+    }
+    const org = this.env.ORGANIZATION.getByName(organizationId);
+    await Promise.allSettled(
+      due.map(async ({ ws, held }) => {
+        const remaining = held.lease.leaseExpiresAt - Date.now();
+        if (remaining <= 0) return reclaim(ws);
+        let result: Awaited<ReturnType<typeof org.renewChannelLease>>;
+        try {
+          result = await authorityRequest(
+            async () =>
+              await org.renewChannelLease({
+                subject: held.subject,
+                action: "channel.subscribe",
+                generation: held.lease.generation,
+                requestId: crypto.randomUUID(),
+                resource: {
+                  kind: "workspace",
+                  organizationId,
+                  id: held.lease.workspace,
+                  channel: held.channel,
+                  targetId: "stream",
+                  operation: "stream.subscribe",
+                },
+              }),
+            remaining,
+          );
+        } catch {
+          return; // Unavailable: the held lease lapses at its own deadline.
+        }
+        // Re-read after the await: the socket may have been renewed, replaced or closed meanwhile.
+        const current = heldLease(ws);
+        if (!current || current.lease.leaseExpiresAt !== held.lease.leaseExpiresAt) return;
+        if (!result.ok) return result.status === 503 ? undefined : reclaim(ws);
+        if (leaseReplaces(current.lease, result.value, this.binding, floor(), Date.now()))
+          note(ws, { managedLease: result.value });
+      }),
+    );
+    await this.scheduleLeaseRenewal();
+  }
+
+  /** Wakes for the earliest renewal or reclaim any held lease needs, or clears the job. */
+  private async scheduleLeaseRenewal(): Promise<void> {
+    let next: number | null = null;
+    for (const ws of this.ctx.getWebSockets()) {
+      const held = heldLease(ws);
+      if (!held) continue;
+      // At least 250 ms apart, so an unavailable authority is retried, not spun on.
+      const at = Math.max(Date.now() + 250, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
+      next = next === null ? at : Math.min(next, at);
+    }
+    await this.alarms.set("stream-leases", next);
   }
 
   /** Trusted internal Organization RPC: can only invalidate, never grant access. */
@@ -6147,6 +6238,27 @@ interface SocketNotes {
   heard?: Heard;
   /** On any of a Person's sockets: when the Person's access to the repo was last checked with GitHub. */
   checkedAt?: number;
+  /**
+   * On an admitted managed socket (B4a-1): its eligibility lease (the one every send checks),
+   * the non-secret reference that renews it, and the Channel (repo) it was issued for.
+   * Attachments survive hibernation, so a woken Channel renews or reclaims from these alone.
+   * Never a token, cookie or digest.
+   */
+  managedLease?: StreamLease;
+  managedSubject?: LeaseSubject;
+  managedChannel?: string;
+}
+
+/** The lease a managed socket holds, or undefined for every legacy or unadmitted socket. */
+function heldLease(ws: WebSocket): (HeldLease & { channel: string }) | undefined {
+  try {
+    const { managedLease, managedSubject, managedChannel } = notes(ws);
+    return managedLease && managedSubject && managedChannel
+      ? { lease: managedLease, subject: managedSubject, channel: managedChannel }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** What `ws` carries. */

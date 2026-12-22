@@ -16,7 +16,8 @@ export type AlarmJob =
   | "executions"
   | "managed-outcomes"
   | "registration-intents"
-  | "retention";
+  | "retention"
+  | "stream-leases";
 
 type DeadlineRow = { job: string; at: number };
 

@@ -58,9 +58,9 @@ import {
   type RegistrationReservation,
   RegistrationReservations,
 } from "./registration-reservations";
-
 import { canonicalSpawnDescriptor, spawnFingerprint } from "./spawn-descriptor";
 import { SPAWN_RESERVATION_TTL_MS, SpawnReservations, type StoredSpawnReservation } from "./spawn-reservations";
+import { type LeaseSubject, leaseSubject, type StreamLease } from "./stream-lease";
 
 const DAY = 86_400_000;
 export interface ChannelAuthorization {
@@ -775,11 +775,29 @@ export class Organization extends DurableObject<Env> {
     const parsed = parseCredential(token);
     if (!parsed) return null;
     const digest = await secretDigest(parsed.secret);
-    // Linked legacy executions also require a live matching Channel association.
-    // Perform that await before re-reading every mutable authorization row below.
     const hint = this.identityRow<StoredCredential>("execution_credentials", parsed.credentialId);
     if (!hint || !equalDigest(digest, new Uint8Array(hint.digest)) || hint.expiresAt <= Date.now()) return null;
+    return this.verifyCredentialReference(parsed.organizationId, parsed.credentialId, hint.generation, digest);
+  }
+
+  /**
+   * Every check verifyExecution makes after the secret: the credential row, its generation
+   * against the execution's current one, expiry, the execution, principal and grant, a linked
+   * legacy association, and nonempty effective actions. `digest` is given when the secret was
+   * just presented; a stream lease renewal passes none, having proven it at admission, and is
+   * bound instead to the exact credential generation that authenticated the stream.
+   */
+  private async verifyCredentialReference(
+    organizationId: string,
+    credentialId: string,
+    generation: number,
+    digest?: Uint8Array,
+  ): Promise<VerifiedExecution | null> {
+    const hint = this.identityRow<StoredCredential>("execution_credentials", credentialId);
+    if (!hint || hint.expiresAt <= Date.now() || hint.generation !== generation) return null;
     const linked = this.identityRow<AgentExecution>("executions", hint.executionId);
+    // Linked legacy executions also require a live matching Channel association.
+    // Perform that await before re-reading every mutable authorization row below.
     if (linked?.legacyChannel && linked.legacyAgentId) {
       try {
         if (
@@ -794,12 +812,13 @@ export class Organization extends DurableObject<Env> {
       }
     }
     const state = this.load();
-    if (!state || state.organization.id !== parsed.organizationId) return null;
-    const credential = this.identityRow<StoredCredential>("execution_credentials", parsed.credentialId);
+    if (!state || state.organization.id !== organizationId) return null;
+    const credential = this.identityRow<StoredCredential>("execution_credentials", credentialId);
     if (
       !credential ||
-      credential.id !== parsed.credentialId ||
-      !equalDigest(digest, new Uint8Array(credential.digest)) ||
+      credential.id !== credentialId ||
+      credential.generation !== generation ||
+      (digest !== undefined && !equalDigest(digest, new Uint8Array(credential.digest))) ||
       credential.expiresAt <= Date.now()
     )
       return null;
@@ -1742,6 +1761,7 @@ export class Organization extends DurableObject<Env> {
     input: ChannelAuthorization,
     verified?: VerifiedExecution | null,
     maximumLifetime = 2000,
+    credentialReference?: string,
   ): NativeResult<{
     actor: PersonActor | VerifiedExecution;
     deadline: number;
@@ -1787,8 +1807,9 @@ export class Organization extends DurableObject<Env> {
       const principal = this.identityRow<AgentPrincipal>("principals", actor.principalId);
       const grant = this.grantFor(actor.principalId, actor.workspaceId);
       const parsed = "token" in input.actor ? parseCredential(input.actor.token) : null;
-      const credential = parsed
-        ? this.identityRow<StoredCredential>("execution_credentials", parsed.credentialId)
+      const credentialId = parsed?.credentialId ?? credentialReference;
+      const credential = credentialId
+        ? this.identityRow<StoredCredential>("execution_credentials", credentialId)
         : null;
       if (!execution || !principal || !grant || !credential || credential.generation !== execution.credentialGeneration)
         return deny("execution_scope_denied");
@@ -2054,6 +2075,27 @@ export class Organization extends DurableObject<Env> {
       return { ok: false as const, status: 403 as const, reason: "subscription_required", policyRevision: 0 };
     const result = this.channelDecision(input, verified, 5000);
     if (!result.ok) return result;
+    let subject: LeaseSubject;
+    if ("token" in input.actor) {
+      const parsed = parseCredential(input.actor.token);
+      const credential = parsed
+        ? this.identityRow<StoredCredential>("execution_credentials", parsed.credentialId)
+        : null;
+      if (!parsed || !credential || !verified)
+        return { ok: false as const, status: 403 as const, reason: "subscription_required", policyRevision: 0 };
+      subject = {
+        kind: "execution",
+        executionId: verified.executionId,
+        credentialId: parsed.credentialId,
+        credentialGeneration: credential.generation,
+      };
+    } else
+      subject = {
+        kind: "person",
+        personId: input.actor.personId,
+        githubId: input.actor.githubId,
+        sessionExpiresAt: input.credentialExpiresAt as number,
+      };
     return {
       ok: true as const,
       policyRevision: result.policyRevision,
@@ -2063,6 +2105,81 @@ export class Organization extends DurableObject<Env> {
         policyRevision: result.policyRevision,
         leaseExpiresAt: result.value.deadline,
       },
+      // Beside the lease, never in it: the lease carries only IDs, revision and deadline.
+      subject,
+    };
+  }
+
+  /**
+   * Renews a live stream's eligibility from its subject reference, with a fresh decision on
+   * current authority: a new lease never outlives decision-time + 5000 ms, the credential or
+   * session, or the grant. No token is presented or accepted, and nothing here can grant more
+   * than issueChannelLease did: same action, operation, target and binding checks.
+   */
+  async renewChannelLease(input: {
+    subject: LeaseSubject;
+    action: string;
+    resource: PolicyResource;
+    generation: number;
+    requestId: string;
+  }) {
+    const denied = { ok: false as const, status: 403 as const, reason: "subscription_required", policyRevision: 0 };
+    if (
+      !input ||
+      !leaseSubject(input.subject) ||
+      input.action !== "channel.subscribe" ||
+      !input.resource ||
+      input.resource.operation !== "stream.subscribe" ||
+      input.resource.targetId !== "stream"
+    )
+      return denied;
+    const subject = input.subject;
+    const base = {
+      action: input.action,
+      resource: input.resource,
+      generation: input.generation,
+      requestId: input.requestId,
+    };
+    let result: ReturnType<Organization["channelDecision"]>;
+    if (subject.kind === "person") {
+      if (subject.sessionExpiresAt <= Date.now()) return denied;
+      const actor: PersonActor = { kind: "person", personId: subject.personId, githubId: subject.githubId };
+      if (!validPerson(actor)) return denied;
+      // The same directory association every native request is checked against.
+      let associated = false;
+      try {
+        associated = await this.env.IDENTITY_DIRECTORY.getByName("directory-v1").associated(actor);
+      } catch {
+        return { ...denied, status: 503 as const, reason: "authority_unavailable" };
+      }
+      if (!associated) return denied;
+      result = this.channelDecision({ ...base, actor, credentialExpiresAt: subject.sessionExpiresAt }, undefined, 5000);
+    } else {
+      const organizationId = this.load()?.organization.id ?? "";
+      const verified = await this.verifyCredentialReference(
+        organizationId,
+        subject.credentialId,
+        subject.credentialGeneration,
+      );
+      if (!verified || verified.executionId !== subject.executionId) return denied;
+      result = this.channelDecision(
+        // An execution with no secret presented: `verified` is the actor, found by reference.
+        { ...base, actor: { token: "" } },
+        verified,
+        5000,
+        subject.credentialId,
+      );
+    }
+    if (!result.ok) return result;
+    return {
+      ok: true as const,
+      policyRevision: result.policyRevision,
+      value: {
+        workspace: input.resource.id,
+        generation: input.generation,
+        policyRevision: result.policyRevision,
+        leaseExpiresAt: result.value.deadline,
+      } satisfies StreamLease,
     };
   }
 
