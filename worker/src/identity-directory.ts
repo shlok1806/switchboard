@@ -36,6 +36,20 @@ export class IdentityDirectory extends DurableObject<Env> {
         .toArray()[0]?.person ?? null
     );
   }
+  /**
+   * P4 display names for Persons the caller is already allowed to list (the Worker calls this
+   * only after an Organization authorized the listing). Public GitHub identity only.
+   */
+  profiles(personIds: string[]): Record<string, { githubId: string; login: string }> {
+    const out: Record<string, { githubId: string; login: string }> = {};
+    for (const id of [...new Set(personIds)].slice(0, 200)) {
+      const row = this.ctx.storage.sql
+        .exec<{ github: string; login: string }>("SELECT github, login FROM identities WHERE person=?", id)
+        .toArray()[0];
+      if (row) out[id] = { githubId: row.github, login: row.login };
+    }
+    return out;
+  }
   associated(actor: PersonActor): boolean {
     return (
       validPerson(actor) &&

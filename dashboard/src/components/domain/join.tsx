@@ -259,6 +259,9 @@ export function NoChannelScreen() {
           Each repo has its own Channel. Open it at <code className="font-mono text-ink-2">/owner/repo</code>
           {/* taste-skill-ignore: a path */}.
         </p>
+        <a href="/#/org" className="text-small text-ink underline underline-offset-2">
+          Manage your Organizations
+        </a>
       </div>
     </main>
   );

@@ -83,6 +83,20 @@ function cases() {
   // The Channel's settings (ADR 0044), reached from the account menu rather than a key.
   for (const state of STATES) list.push({ page: "settings", hash: "settings", state });
   list.push({ page: "settings", hash: "settings", state: "read-error", want: "error" });
+  // The Organization area (M1 Package 4), outside any Channel, over its own demo data: Org A as
+  // its admin Alice, then as Bob, who contributes to Operations only, and as Dave, of Org B.
+  const A = "11111111-1111-4111-8111-111111111111";
+  const org = (page, hash, query = "", want) => list.push({ page, hash: `org${hash}`, query, state: "ready", ...(want ? { want } : {}) });
+  org("org-list", "");
+  org("org-workspaces", `/${A}`);
+  org("org-workspace", `/${A}/w/${A}%3Aops`);
+  org("org-people", `/${A}/people`);
+  org("org-agents", `/${A}/agents`);
+  org("org-audit", `/${A}/audit`);
+  org("org-workspace-bob", `/${A}/w/${A}%3Aops`, "&as=bob");
+  org("org-audit-bob", `/${A}/audit`, "&as=bob", "denied");
+  org("org-private-bob", `/${A}/w/${A}%3Afin`, "&as=bob", "error");
+  org("org-foreign-dave", `/${A}`, "&as=dave", "error");
   return list.filter((c) => !only || only.includes(c.page));
 }
 
@@ -296,13 +310,13 @@ async function main() {
   let count = 0;
   for (const c of cases()) {
     const want = c.want ?? expected(c.page, c.state);
-    for (const [theme, [w, h]] of c.state === "ready" && c.want === undefined ? SHOTS.ready : SHOTS.other) {
+    for (const [theme, [w, h]] of c.state === "ready" && (c.want === undefined || c.query !== undefined) ? SHOTS.ready : SHOTS.other) {
       const name = `${c.state}-${c.page}-${theme}-${w}`;
       await page.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 640 });
       const state = `&state=${c.state}`;
       // A blank page between cases, so one case's page never answers for the next.
       await page.send("Page.navigate", { url: "about:blank" });
-      await page.send("Page.navigate", { url: `${base}?mock=1&theme=${theme}${state}#/${c.hash}` });
+      await page.send("Page.navigate", { url: `${base}?mock=1&theme=${theme}${state}${c.query ?? ""}#/${c.hash}` });
       // Wait until the page shows the state asked for: a loading view keeps its skeleton, the
       // others settle on their marker, or a drawn view with none.
       let seen;

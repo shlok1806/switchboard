@@ -101,7 +101,9 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
     if (collection === "organizations" && !id) {
       if (request.method === "GET") {
         const result = await directory.organizations(actor, after);
-        return page(result.organizations, result.next);
+        // P4: the caller's own Person ID, so the Dashboard can name them as an agent's sponsor.
+        const listed = (await (await page(result.organizations, result.next)).json()) as Record<string, unknown>;
+        return reply({ ...listed, you: { personId: actor.personId } });
       }
       if (
         request.method === "POST" &&
@@ -132,6 +134,25 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
     if (!organizationId) return error(404, "resource_denied");
     const org = env.ORGANIZATION.getByName(organizationId);
     using metadata = await authorityRequest(async () => await org.metadata(actor));
+    // A refusal's own reason, for a caller who can already see what was refused (owner ruling,
+    // Dec 21, 2026); anyone else gets the uniform resource_denied.
+    const refused = async (result: { status: number; reason: string; policyRevision?: number }) => {
+      if (result.status !== 403 || result.reason === "resource_denied") {
+        const denied = result.status === 403 || result.status === 404;
+        return error(
+          result.status,
+          denied ? "resource_denied" : result.reason,
+          denied ? 0 : (result.policyRevision ?? 0),
+        );
+      }
+      const visible =
+        collection !== "invitations" &&
+        (await org.refusalVisible(actor, {
+          ...(collection === "workspaces" ? { workspaceId: id } : {}),
+          members: sub === "members",
+        }));
+      return visible ? error(403, result.reason, result.policyRevision ?? 0) : error(403, "resource_denied", 0);
+    };
     if (!metadata && collection !== "invitations") return error(404, "resource_denied");
     const revision = metadata?.policyRevision ?? 0;
     if (collection === "workspaces" && sub === "channel" && !target && ["POST", "DELETE"].includes(request.method)) {
@@ -202,12 +223,47 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
       if (sub === "audit" && collection === "organizations") {
         if (after && !/^\d+:[0-9a-f-]{36}$/.test(after)) return error(400, "invalid_cursor");
         const records = await org.auditRecords(actor, Number(after.split(":")[0] || 0), after.split(":")[1] ?? "");
-        return records
-          ? page(
-              records,
-              records.length === 100 ? `${records.at(-1)?.timestamp}:${records.at(-1)?.id}` : null,
-              revision,
-            )
+        if (!records) return error(404, "resource_denied");
+        const response = await page(
+          records,
+          records.length === 100 ? `${records.at(-1)?.timestamp}:${records.at(-1)?.id}` : null,
+          revision,
+        );
+        // P4: names for the People in the records, once the Organization has authorized the read.
+        const ids = records.flatMap((r) => [
+          ...(r.actor.kind === "person" ? [r.actor.personId] : []),
+          ...(r.target?.kind === "person" ? [r.target.id] : []),
+        ]);
+        return reply({
+          ...((await response.json()) as Record<string, unknown>),
+          profiles: await directory.profiles(ids),
+        });
+      }
+      // P4 read-only management views; the Organization authorizes, the directory only names.
+      if (collection === "workspaces" && sub === "roster") {
+        using roster = await org.workspaceRoster(actor, id ?? "");
+        if (!roster) return error(404, "resource_denied");
+        const value = JSON.parse(JSON.stringify(roster)) as {
+          people: { personId: string }[] | null;
+          agents:
+            | { executions: { ownerPersonId: string }[]; principal: { sponsor: { kind: string; id: string } } }[]
+            | null;
+          you: { personId: string };
+        };
+        const ids = [
+          value.you.personId,
+          ...(value.people ?? []).map((p) => p.personId),
+          ...(value.agents ?? []).flatMap((a) => [
+            ...(a.principal.sponsor.kind === "person" ? [a.principal.sponsor.id] : []),
+            ...a.executions.map((e) => e.ownerPersonId),
+          ]),
+        ];
+        return reply({ value, profiles: await directory.profiles(ids), policyRevision: revision, requestId });
+      }
+      if (collection === "organizations" && sub === "invitations") {
+        using result = await org.invitationCatalog(actor);
+        return result
+          ? reply({ items: result.items, policyRevision: result.policyRevision, requestId })
           : error(404, "resource_denied");
       }
       if (sub === "members" || (sub === "workspaces" && collection === "organizations")) {
@@ -217,7 +273,12 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
           collection === "workspaces" ? id : undefined,
           after,
         );
-        return result ? page(result.items, result.next, result.policyRevision) : error(404, "resource_denied");
+        if (!result) return error(404, "resource_denied");
+        if (sub !== "members") return page(result.items, result.next, result.policyRevision);
+        const response = await page(result.items, result.next, result.policyRevision);
+        const body = (await response.json()) as Record<string, unknown>;
+        const ids = result.items.flatMap((m) => ("personId" in m ? [m.personId] : []));
+        return reply({ ...body, profiles: await directory.profiles(ids) });
       }
       return error(404, "resource_denied");
     }
@@ -235,13 +296,7 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         },
         requestFingerprint: await tokenHash(canonical([request.method, url.pathname, body, expectedRevision])),
       });
-      return result.ok
-        ? reply({ ...result, requestId })
-        : error(
-            result.status,
-            result.status === 403 || result.status === 404 ? "resource_denied" : result.reason,
-            result.status === 403 || result.status === 404 ? 0 : result.policyRevision,
-          );
+      return result.ok ? reply({ ...result, requestId }) : refused(result);
     }
     // Construct commands from an explicit field allowlist; never accept actor/command from the body.
     let command: unknown;
@@ -333,12 +388,7 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         ]),
       ),
     });
-    if (!result.ok)
-      return error(
-        result.status,
-        result.status === 403 || result.status === 404 ? "resource_denied" : result.reason,
-        result.status === 403 || result.status === 404 ? 0 : result.policyRevision,
-      );
+    if (!result.ok) return refused(result);
     await org.repairDirectory();
     return reply({ ...result, requestId });
   } catch {

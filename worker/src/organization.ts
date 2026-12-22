@@ -643,6 +643,137 @@ export class Organization extends DurableObject<Env> {
       policyRevision: state.organization.policyRevision,
     };
   }
+  /**
+   * P4 permissions-visible roster for one Workspace. Read-only; every permission shown is
+   * computed here with the same functions `decide()` and `mutateIdentity` use, never by the
+   * client. People are listed only to a caller allowed `workspace.member.manage`; agents only
+   * to a caller with `agent.view` there or who manages them. `grantable` is exactly what
+   * `grant.put` would accept from this caller (DD: Bob cannot grant what Bob lacks).
+   */
+  workspaceRoster(actor: PersonActor, workspaceId: string) {
+    const state = this.load();
+    if (!state || !validPerson(actor) || !this.workspace(actor, workspaceId, true)) return null;
+    const workspace = state.workspaces[workspaceId];
+    if (!workspace) return null;
+    const now = Date.now();
+    const resource: PolicyResource = { kind: "workspace", organizationId: state.organization.id, id: workspaceId };
+    const yours = humanActions(state, actor.personId, workspaceId);
+    const organizationCeiling = this.identityCeiling(state.organization.id);
+    const workspaceCeiling = this.identityCeiling(workspaceId);
+    const seesPeople =
+      decide(actor, "workspace.member.manage", resource, this.context(state, actor, workspaceId)).decision === "allow";
+    const people = seesPeople
+      ? Object.values(state.workspaceMembers[workspaceId] ?? {})
+          .sort((a, b) => a.personId.localeCompare(b.personId))
+          .slice(0, 200)
+          .map((m) => ({
+            personId: m.personId,
+            role: m.role,
+            status: m.status,
+            reason: m.reason,
+            grantedAt: m.grantedAt,
+            organizationRole: state.members[m.personId]?.role ?? null,
+            organizationStatus: state.members[m.personId]?.status ?? null,
+            actions: humanActions(state, m.personId, workspaceId),
+          }))
+      : null;
+    const seesAgents = yours.includes("agent.view") || administrator(state, actor.personId);
+    const principals = this.ctx.storage.sql
+      .exec<{ body: string }>("SELECT body FROM principals ORDER BY id")
+      .toArray()
+      .map((row) => JSON.parse(row.body) as AgentPrincipal);
+    // This Workspace's runs, newest first; an Organization's older runs never crowd them out.
+    const executions = this.ctx.storage.sql
+      .exec<{ body: string }>(
+        "SELECT body FROM executions WHERE json_extract(body,'$.workspaceId')=? ORDER BY json_extract(body,'$.startedAt') DESC LIMIT 2000",
+        workspaceId,
+      )
+      .toArray()
+      .map((row) => JSON.parse(row.body) as AgentExecution)
+      // The roster shows a run, not the CLI session or legacy Channel identity behind it.
+      .map(({ sessionReference: _s, legacyAgentId: _a, legacyChannel: _c, ...run }) => run);
+    // The same gates `mutateIdentity` applies to grant and execution commands.
+    const permits = (action: string) =>
+      decide(actor, action, resource, this.context(state, actor, workspaceId, false, true)).decision === "allow";
+    const grantAuthority = permits("agent.grant.manage");
+    const revokeAuthority = permits("agent.execution.revoke");
+    const agents = principals
+      .map((principal) => ({ principal, grant: this.grantFor(principal.id, workspaceId) ?? null }))
+      .filter(
+        ({ principal, grant }) => (seesAgents && grant !== null) || managesPrincipal(state, actor.personId, principal),
+      )
+      .map(({ principal, grant }) => {
+        const manages = managesPrincipal(state, actor.personId, principal);
+        // grant.put accepts an action when effectiveActions allows it and the caller holds it.
+        const grantable =
+          manages && grantAuthority && principal.status === "active"
+            ? effectiveActions(
+                state,
+                principal,
+                {
+                  principalId: principal.id,
+                  workspaceId,
+                  actions: DELEGABLE_ACTIONS,
+                  constraints: {},
+                  grantedBy: actor.personId,
+                  expiresAt: now + 1,
+                  policyRevision: state.organization.policyRevision,
+                },
+                organizationCeiling,
+                workspaceCeiling,
+                now,
+              ).filter((a) => yours.includes(a))
+            : null;
+        return {
+          principal,
+          manages,
+          grant,
+          effective: grant ? effectiveActions(state, principal, grant, organizationCeiling, workspaceCeiling, now) : [],
+          grantable,
+          /** grant.revoke and execution.revoke, as the mutation path would decide them. */
+          may: { revokeGrant: manages && grantAuthority, revokeExecutions: manages && revokeAuthority },
+          executions: executions
+            .filter((e) => e.principalId === principal.id)
+            .filter((e) => seesAgents || manages || e.ownerPersonId === actor.personId)
+            .sort((a, b) => b.startedAt - a.startedAt)
+            .slice(0, 50),
+        };
+      });
+    return {
+      workspace,
+      policyRevision: state.organization.policyRevision,
+      you: {
+        personId: actor.personId,
+        organizationRole: state.members[actor.personId]?.role ?? null,
+        actions: yours,
+      },
+      ceilings: { organization: organizationCeiling, workspace: workspaceCeiling },
+      people,
+      agents: seesAgents || agents.length > 0 ? agents : null,
+    };
+  }
+
+  /** P4: pending (unaccepted, unexpired) invitations, to a caller allowed organization.member.manage. */
+  invitationCatalog(actor: PersonActor) {
+    const state = this.load();
+    if (!state || !validPerson(actor) || !this.metadata(actor)) return null;
+    const resource: PolicyResource = {
+      kind: "organization",
+      organizationId: state.organization.id,
+      id: state.organization.id,
+    };
+    if (decide(actor, "organization.member.manage", resource, this.context(state, actor)).decision !== "allow")
+      return null;
+    const now = Date.now();
+    return {
+      items: Object.values(state.invitations)
+        .filter((i) => !i.acceptedAt && i.expiresAt > now)
+        .sort((a, b) => a.expiresAt - b.expiresAt)
+        .slice(0, 200),
+      policyRevision: state.organization.policyRevision,
+    };
+  }
+
   identityGrant(actor: PersonActor, workspaceId: string, principalId: string) {
     const state = this.load();
     const p = this.identityRow<AgentPrincipal>("principals", principalId);
@@ -3737,6 +3868,62 @@ export class Organization extends DurableObject<Env> {
         crypto.randomUUID(),
       );
     return null;
+  }
+  /**
+   * Whether a refusal may name its specific reason to this caller: only when the caller can
+   * already see what was refused, by the rules the read routes use. Anyone else gets the
+   * uniform `resource_denied`, so a reason never tells a caller something exists. Pure: it
+   * writes no audit record (the refusal it qualifies was audited already).
+   */
+  refusalVisible(
+    actor: PersonActor,
+    scope: { workspaceId?: string; principalId?: string; executionId?: string; members?: boolean },
+  ): boolean {
+    const state = this.load();
+    if (!state || !validPerson(actor) || state.members[actor.personId]?.status !== "active") return false;
+    const execution = scope.executionId ? this.identityRow<AgentExecution>("executions", scope.executionId) : undefined;
+    if (scope.executionId && !execution) return false;
+    const workspaceId = scope.workspaceId ?? execution?.workspaceId;
+    const principalId = scope.principalId ?? execution?.principalId;
+    const organization: PolicyResource = {
+      kind: "organization",
+      organizationId: state.organization.id,
+      id: state.organization.id,
+    };
+    if (workspaceId) {
+      const resource: PolicyResource = { kind: "workspace", organizationId: state.organization.id, id: workspaceId };
+      const context = this.context(state, actor, workspaceId, true);
+      if (!state.workspaces[workspaceId] || decide(actor, "workspace.read", resource, context).decision !== "allow")
+        return false;
+      // A member's standing is named only to whoever may list the members.
+      if (
+        scope.members &&
+        decide(actor, "workspace.member.manage", resource, this.context(state, actor, workspaceId)).decision !== "allow"
+      )
+        return false;
+    } else if (
+      scope.members &&
+      decide(actor, "organization.member.manage", organization, this.context(state, actor)).decision !== "allow"
+    )
+      return false;
+    if (principalId) {
+      const principal = this.identityRow<AgentPrincipal>("principals", principalId);
+      if (!principal || principal.organizationId !== state.organization.id) return false;
+      // A run is seen as the roster shows it: in its own Workspace only. A bare agent is seen as
+      // the agent catalog shows it: anywhere it holds a grant the caller may view agents in.
+      const viewsAgentsIn = (w: string) =>
+        (humanActions(state, actor.personId, w).includes("agent.view") || administrator(state, actor.personId)) &&
+        !!this.grantFor(principal.id, w);
+      const sees =
+        managesPrincipal(state, actor.personId, principal) ||
+        (execution
+          ? viewsAgentsIn(execution.workspaceId)
+          : Object.keys(state.workspaces).some(
+              (w) => humanActions(state, actor.personId, w).includes("agent.view") && !!this.grantFor(principal.id, w),
+            ));
+      if (!sees) return false;
+    }
+    return true;
   }
   workspace(actor: PersonActor, id: string, metadataOnly = false): NativeWorkspace | null {
     const state = this.load();

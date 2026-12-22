@@ -13,6 +13,7 @@ import {
   AppWindow,
   BookOpen,
   Bot,
+  Building2,
   Check,
   FileText,
   Inbox,
@@ -413,6 +414,13 @@ export function AccountMenu({ children }: { children: React.ReactNode }) {
           <a href={href({ view: "settings" })}>
             <Settings className="size-4 text-ink-3" aria-hidden />
             Channel settings
+          </a>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          {/* Outside this Channel: Organizations and their Workspaces (M1 Package 4). */}
+          <a href={isMock ? "/?mock=1#/org" : "/#/org"}>
+            <Building2 className="size-4 text-ink-3" aria-hidden />
+            Organizations
           </a>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
