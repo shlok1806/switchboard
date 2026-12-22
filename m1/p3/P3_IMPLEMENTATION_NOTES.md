@@ -2648,3 +2648,27 @@ D5: no 0bfb31f test changed (only the pinned R16 file differs from bulletin). In
 - Mutation checks: removing the credential-generation binding fails the tampered-generation case; letting renewal revive an expired lease fails the ordering case.
 
 **Gate and D5.** Worker 2380 passed / 0 failed / 2 skipped; lint and typecheck exit 0. D5: of the tests present at 0bfb31f, only R16 differs from bulletin (dea88ed). No existing assertion changed; the WIP test pinning the lease's four fields is untouched. No CLI or Dashboard change.
+
+#### B4a-1 review (fresh context) and fixes (M1-P3-75)
+
+The review found no exploitable flaw in the Organization logic. It confirmed:
+- The `verifyExecution` split keeps the same order and checks on the token path, and adds a stricter generation check.
+- Renewal cannot grant more than issuance: other Workspaces and Channels, rotation, revocation and legacy association are all covered.
+- The empty-token placeholder is never treated as a credential.
+
+Fixed:
+- **True privacy.** TypeScript `private` does not keep a method off Durable Object RPC. `verifyCredentialReference` (which returns a verified execution without a secret) and the renewal job are now `#` methods. The job is reachable only from the Channel's alarm, and the tests drive it through `alarm()`.
+- **Capped leases.** A lease capped by its session, credential or grant cannot be extended, so renewal used to retry every 250 ms until it lapsed. The Channel now records `managedCapped`, stops renewing, and wakes once at the deadline to reclaim.
+- **Weak tests replaced.**
+  - "a reply that lands after an invalidation fence": the stubbed authority raises the floor while the reply is in flight, and the reply is not applied.
+  - "the revocation push to this Channel was lost": a Channel object the Organization does not push to reclaims its socket when renewal is refused.
+  - "renews a lease nearing expiry" now requires a strictly later deadline.
+  - New: the session-capped lease.
+  - Mutation checks: applying replies without the current fence fails the fence test; renewing capped leases fails the cap test.
+
+For B4a-2 (from the review):
+- Admission must schedule the `stream-leases` job when it installs a lease, with a test. Until then nothing installs one, and the job is idle.
+- The subject must come only from the verified native session or execution credential, never from a frame, query parameter or other client-supplied value.
+- A logged-out native session keeps renewing until its own expiry, because sessions are stateless and cannot be revoked server-side. Directory association and membership are still re-checked. This is accepted, as stated above.
+
+Gate: Worker 2382 passed / 0 failed / 2 skipped; lint and typecheck exit 0. D5: only R16 differs from bulletin.

@@ -777,7 +777,7 @@ export class Organization extends DurableObject<Env> {
     const digest = await secretDigest(parsed.secret);
     const hint = this.identityRow<StoredCredential>("execution_credentials", parsed.credentialId);
     if (!hint || !equalDigest(digest, new Uint8Array(hint.digest)) || hint.expiresAt <= Date.now()) return null;
-    return this.verifyCredentialReference(parsed.organizationId, parsed.credentialId, hint.generation, digest);
+    return this.#verifyCredentialReference(parsed.organizationId, parsed.credentialId, hint.generation, digest);
   }
 
   /**
@@ -787,7 +787,7 @@ export class Organization extends DurableObject<Env> {
    * just presented; a stream lease renewal passes none, having proven it at admission, and is
    * bound instead to the exact credential generation that authenticated the stream.
    */
-  private async verifyCredentialReference(
+  async #verifyCredentialReference(
     organizationId: string,
     credentialId: string,
     generation: number,
@@ -2156,7 +2156,7 @@ export class Organization extends DurableObject<Env> {
       result = this.channelDecision({ ...base, actor, credentialExpiresAt: subject.sessionExpiresAt }, undefined, 5000);
     } else {
       const organizationId = this.load()?.organization.id ?? "";
-      const verified = await this.verifyCredentialReference(
+      const verified = await this.#verifyCredentialReference(
         organizationId,
         subject.credentialId,
         subject.credentialGeneration,

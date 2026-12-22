@@ -2,7 +2,7 @@
 // subject reference, never revived after expiry, and reclaimed when they lapse or are refused.
 // Renewal is held to every check a presented credential gets except the secret itself: a
 // rotated, revoked or ungranted execution, an expired session, or a tampered reference is refused.
-import { reset, runInDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { IdentityCommand } from "../../shared/src/m1";
 import { LocalMutationPermits } from "../src/policy-permits";
@@ -181,33 +181,42 @@ describe("a renewed lease replaces a held one only while both are current", () =
   });
 });
 
-describe("the Channel's renewal job", () => {
-  type Object = { renewManagedLeases(now?: number): Promise<void> };
+describe("the Channel's renewal job, run by its alarm", () => {
+  type Channel = { alarm(): Promise<void> };
   /** Accepts a real socket holding `lease`, as admission (B4a-2) will. */
   function admit(state: DurableObjectState, f: Fixture, lease: StreamLease, subject: LeaseSubject) {
     const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    const server = Object.values(pair)[1] as WebSocket;
     state.acceptWebSocket(server, ["alice", "binding:1"]);
     server.serializeAttachment({ managedLease: lease, managedSubject: subject, managedChannel: f.repo });
-    return { client, server };
+    return server;
   }
   const held = (ws: WebSocket) => (ws.deserializeAttachment() as { managedLease?: StreamLease } | null)?.managedLease;
+  /** The job runs only from the alarm: due now, then the alarm fires. */
+  async function runJob(object: unknown, state: DurableObjectState) {
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO alarm_deadlines (job, at) VALUES ('stream-leases', ?)",
+      Date.now() - 1,
+    );
+    await (object as Channel).alarm();
+  }
+  const nextRun = (state: DurableObjectState) =>
+    state.storage.sql.exec<{ at: number }>("SELECT at FROM alarm_deadlines WHERE job='stream-leases'").toArray()[0]?.at;
+  /** A lease inside the renewal window, as a woken Channel would find it. */
+  const nearing = (lease: StreamLease) => ({ ...lease, leaseExpiresAt: Date.now() + LEASE_RENEW_AHEAD_MS - 500 });
 
-  it("renews a lease nearing expiry from the socket's attachment alone, and schedules the next", async () => {
+  it("renews a lease nearing expiry from the socket's attachment alone, and schedules the next run", async () => {
     const f = await subscribed();
     const { lease, subject } = await issue(f);
     await runInDurableObject(f.channel, async (object, state) => {
-      const { server } = admit(state, f, lease, subject);
-      // Within the renewal window, as a woken Channel would find it.
-      await (object as unknown as Object).renewManagedLeases(lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS + 1);
+      const seeded = nearing(lease);
+      const server = admit(state, f, seeded, subject);
+      await runJob(object, state);
       const after = held(server);
-      expect(after?.leaseExpiresAt).toBeGreaterThanOrEqual(lease.leaseExpiresAt);
+      expect(after?.leaseExpiresAt).toBeGreaterThan(seeded.leaseExpiresAt);
       expect(after?.policyRevision).toBe(lease.policyRevision);
-      const next = state.storage.sql
-        .exec<{ at: number }>("SELECT at FROM alarm_deadlines WHERE job='stream-leases'")
-        .toArray()[0]?.at;
-      expect(next).toBeGreaterThan(Date.now());
-      expect(next).toBeLessThan(after?.leaseExpiresAt ?? 0);
+      expect(nextRun(state)).toBeGreaterThan(Date.now());
+      expect(nextRun(state)).toBeLessThan(after?.leaseExpiresAt ?? 0);
     });
   });
 
@@ -215,8 +224,8 @@ describe("the Channel's renewal job", () => {
     const f = await subscribed();
     const { lease, subject } = await issue(f);
     await runInDurableObject(f.channel, async (object, state) => {
-      const { server } = admit(state, f, { ...lease, leaseExpiresAt: Date.now() - 1 }, subject);
-      await (object as unknown as Object).renewManagedLeases();
+      const server = admit(state, f, { ...lease, leaseExpiresAt: Date.now() - 1 }, subject);
+      await runJob(object, state);
       expect(held(server)).toBeUndefined();
       expect(server.readyState).not.toBe(WebSocket.READY_STATE_OPEN);
     });
@@ -227,36 +236,97 @@ describe("the Channel's renewal job", () => {
     const { lease, subject } = await issue(f);
     await command(f, { kind: "execution.revoke", executionId: f.executionId });
     await runInDurableObject(f.channel, async (object, state) => {
-      const { server } = admit(state, f, lease, subject);
-      await (object as unknown as Object).renewManagedLeases(lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS + 1);
+      const server = admit(state, f, nearing(lease), subject);
+      await runJob(object, state);
       expect(held(server)).toBeUndefined();
       expect(server.readyState).not.toBe(WebSocket.READY_STATE_OPEN);
     });
   });
 
-  it("does not apply a renewal across an invalidation fence", async () => {
+  it("does not apply a renewal whose reply lands after an invalidation fence", async () => {
     const f = await subscribed();
     const { lease, subject } = await issue(f);
     await runInDurableObject(f.channel, async (object, state) => {
-      const { server } = admit(state, f, lease, subject);
-      // A fence newer than any lease the authority can return at this revision.
-      new LocalMutationPermits(state.storage.sql).observeRevision(f.workspaceId, lease.policyRevision + 1);
-      await (object as unknown as Object).renewManagedLeases(lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS + 1);
-      expect(held(server)?.leaseExpiresAt ?? 0).not.toBeGreaterThan(lease.leaseExpiresAt);
+      const seeded = nearing(lease);
+      const server = admit(state, f, seeded, subject);
+      const real = env.ORGANIZATION.getByName(f.organizationId);
+      let asked = 0;
+      const original = (object as unknown as { env: Env }).env;
+      Object.assign(object, {
+        env: {
+          ...original,
+          ORGANIZATION: {
+            getByName: () => ({
+              renewChannelLease: async (input: Parameters<typeof real.renewChannelLease>[0]) => {
+                asked++;
+                const reply = await real.renewChannelLease(input);
+                // The fence arrives while the reply is in flight.
+                new LocalMutationPermits(state.storage.sql).observeRevision(f.workspaceId, lease.policyRevision + 1);
+                return reply;
+              },
+            }),
+          },
+        },
+      });
+      try {
+        await runJob(object, state);
+      } finally {
+        Object.assign(object, { env: original });
+      }
+      expect(asked).toBe(1);
+      expect(held(server)).toEqual(seeded);
+    });
+  });
+
+  it("reclaims at renewal when the revocation push to this Channel was lost", async () => {
+    const f = await subscribed();
+    const { lease, subject } = await issue(f);
+    // A second Channel object holding a socket for the same linked Workspace: the Organization's
+    // push goes to the linked Channel only, so here it is lost.
+    const elsewhere = env.CHANNEL.getByName(`lost-push/${crypto.randomUUID()}`);
+    await runInDurableObject(elsewhere, (object) => {
+      Object.assign(object, {
+        binding: { version: 1, generation: 1, workspace: f.workspaceId, operation: "binding", state: "linked" },
+      });
+    });
+    await command(f, { kind: "grant.revoke", principalId: f.principalId, workspaceId: f.workspaceId });
+    await runInDurableObject(elsewhere, async (object, state) => {
+      expect(new LocalMutationPermits(state.storage.sql).revisionFloor(f.workspaceId)).toBeLessThan(
+        lease.policyRevision + 1,
+      );
+      const server = admit(state, f, nearing(lease), subject);
+      await runJob(object, state);
+      expect(held(server)).toBeUndefined();
       expect(server.readyState).not.toBe(WebSocket.READY_STATE_OPEN);
     });
   });
 
-  it("leaves legacy and unadmitted sockets alone and does nothing on an unlinked Channel", async () => {
+  it("stops renewing a lease its session caps, and reclaims it at that deadline", async () => {
+    const f = await subscribed();
+    const sessionExpiresAt = Date.now() + LEASE_RENEW_AHEAD_MS - 500;
+    const { lease, subject } = await issue(f, "person", sessionExpiresAt);
+    expect(lease.leaseExpiresAt).toBe(sessionExpiresAt);
+    await runInDurableObject(f.channel, async (object, state) => {
+      const server = admit(state, f, lease, subject);
+      await runJob(object, state);
+      expect(held(server)).toEqual(lease);
+      expect((server.deserializeAttachment() as { managedCapped?: number }).managedCapped).toBe(sessionExpiresAt);
+      // No further renewal: the next run is the reclaim at the deadline.
+      expect(nextRun(state)).toBe(sessionExpiresAt);
+    });
+  });
+
+  it("leaves legacy and unadmitted sockets alone", async () => {
     const f = await subscribed();
     await runInDurableObject(f.channel, async (object, state) => {
       const pair = new WebSocketPair();
       const server = Object.values(pair)[1] as WebSocket;
       state.acceptWebSocket(server, ["alice"]);
       server.serializeAttachment({ checkedAt: 1 });
-      await (object as unknown as Object).renewManagedLeases();
+      await runJob(object, state);
       expect(server.readyState).toBe(WebSocket.READY_STATE_OPEN);
       expect(server.deserializeAttachment()).toEqual({ checkedAt: 1 });
+      expect(nextRun(state)).toBeUndefined();
     });
   });
 });

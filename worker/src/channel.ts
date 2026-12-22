@@ -925,7 +925,7 @@ export class Channel extends DurableObject<Env> {
       if (due.has("members")) await this.recheckMembers();
       if (due.has("hosts")) await this.hosts.alarm();
       if (due.has("directives")) await this.directives.alarm();
-      if (due.has("stream-leases")) await this.renewManagedLeases();
+      if (due.has("stream-leases")) await this.#renewManagedLeases();
     } finally {
       await this.alarms.arm();
     }
@@ -1148,7 +1148,7 @@ export class Channel extends DurableObject<Env> {
    * an expired lease (the client reconnects) and never outruns an invalidation. A denial closes
    * the socket with 4403; an unavailable authority leaves the lease to lapse on its own.
    */
-  private async renewManagedLeases(now = Date.now()): Promise<void> {
+  async #renewManagedLeases(now = Date.now()): Promise<void> {
     const binding = this.binding;
     const workspace = binding.workspace;
     const organizationId = workspace ? workspaceParent(workspace) : null;
@@ -1156,7 +1156,12 @@ export class Channel extends DurableObject<Env> {
     const floor = () => new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(workspace);
     const reclaim = (ws: WebSocket) => {
       // Drop the lease first: a reclaimed socket is never renewed or reclaimed again.
-      note(ws, { managedLease: undefined, managedSubject: undefined, managedChannel: undefined });
+      note(ws, {
+        managedLease: undefined,
+        managedSubject: undefined,
+        managedChannel: undefined,
+        managedCapped: undefined,
+      });
       try {
         ws.close(4403, "Stream eligibility ended.");
       } catch {
@@ -1168,6 +1173,8 @@ export class Channel extends DurableObject<Env> {
       const held = heldLease(ws);
       if (!held) continue;
       if (!streamLeaseCurrent(held.lease, binding, floor(), now)) reclaim(ws);
+      else if (notes(ws).managedCapped === held.lease.leaseExpiresAt)
+        continue; // Renewal cannot extend it.
       else if (held.lease.leaseExpiresAt - now <= LEASE_RENEW_AHEAD_MS) due.push({ ws, held });
     }
     const org = this.env.ORGANIZATION.getByName(organizationId);
@@ -1202,21 +1209,29 @@ export class Channel extends DurableObject<Env> {
         const current = heldLease(ws);
         if (!current || current.lease.leaseExpiresAt !== held.lease.leaseExpiresAt) return;
         if (!result.ok) return result.status === 503 ? undefined : reclaim(ws);
-        if (leaseReplaces(current.lease, result.value, this.binding, floor(), Date.now()))
-          note(ws, { managedLease: result.value });
+        if (!leaseReplaces(current.lease, result.value, this.binding, floor(), Date.now())) return;
+        // A lease capped by its session, credential or grant cannot be extended: stop asking,
+        // and wake at its deadline to reclaim it.
+        if (result.value.leaseExpiresAt <= current.lease.leaseExpiresAt)
+          note(ws, { managedCapped: current.lease.leaseExpiresAt });
+        else note(ws, { managedLease: result.value });
       }),
     );
-    await this.scheduleLeaseRenewal();
+    await this.#scheduleLeaseRenewal();
   }
 
   /** Wakes for the earliest renewal or reclaim any held lease needs, or clears the job. */
-  private async scheduleLeaseRenewal(): Promise<void> {
+  async #scheduleLeaseRenewal(): Promise<void> {
     let next: number | null = null;
     for (const ws of this.ctx.getWebSockets()) {
       const held = heldLease(ws);
       if (!held) continue;
-      // At least 250 ms apart, so an unavailable authority is retried, not spun on.
-      const at = Math.max(Date.now() + 250, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
+      // At least 250 ms apart, so an unavailable authority is retried, not spun on; a capped
+      // lease is only reclaimed, at its deadline.
+      const at =
+        notes(ws).managedCapped === held.lease.leaseExpiresAt
+          ? held.lease.leaseExpiresAt
+          : Math.max(Date.now() + 250, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
       next = next === null ? at : Math.min(next, at);
     }
     await this.alarms.set("stream-leases", next);
@@ -6247,6 +6262,8 @@ interface SocketNotes {
   managedLease?: StreamLease;
   managedSubject?: LeaseSubject;
   managedChannel?: string;
+  /** The deadline of a held lease the authority would not extend: reclaimed then, not renewed. */
+  managedCapped?: number;
 }
 
 /** The lease a managed socket holds, or undefined for every legacy or unadmitted socket. */
