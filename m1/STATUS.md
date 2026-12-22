@@ -7,8 +7,8 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 | Branch | State |
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
-| `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-1, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE). |
+| `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-1, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 ## Packages
 - **P1, P2:** done, on bulletin.
@@ -23,10 +23,11 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 - Linked Channels admit WebSockets through a native credential actor (never a caller-asserted Person). At accept they grant SUB and a lease, and the 4403 close path applies.
 - Admission must schedule the `stream-leases` renewal job, with a test.
 - The lease subject must come only from the verified session or credential, never from a frame or query value.
-- Plan already approved (reported by the session that will build it; not yet in the notes):
+- Approved plan: `m1/p3/B4A2_PLAN.md`. Owner decisions:
   1. Managed streams refuse credentials in the URL.
   2. `Channel.prepareManagedQuery` refuses Persons and accepts only agent credentials, which closes B1R-1.
-  3. The branch is not merged into bulletin or deployed until B4a-4 lands.
+  3. Ruling R23: one native `connector.brief` test expectation changes from 200 to 404.
+  4. No merge into bulletin until all of P3 is complete and Pranay approves. No deploy.
 - After B4a-2:
   - B4a-3: inbound frames W01–W09.
   - B4a-4: outbound recipients W10–W18, plus the R22 Directive provenance (moved here from B4a-1).
@@ -35,10 +36,19 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
   - Then B4b and P3 completion.
 
 ## Open decisions (Pranay)
-1. **P3 → bulletin merge** (P3_NO_MERGE). Not before B4a-4, per the B4a-2 plan.
+1. **P3 → bulletin merge** (P3_NO_MERGE). Not until all of P3 is complete and Pranay approves.
 2. **Renewal cost per open stream, and a per-user stream limit.** Must be settled before any deployment.
 3. **Logged-out native sessions** keep a live stream until the session's own expiry. Sessions are stateless; membership and association are still re-checked at every renewal. This is accepted for now. Server-side session revocation would close it.
 4. **Inventory PARTIAL rows** still have no `decide()`: Organization metadata and list (N01/N02, O12, D04), bootstrap and identity facts (O01, D01–D05), and `profiles` (D06). They need explicit exemptions or decisions in B4.
+5. **The two R22 defaults** (needed by B4a-4). Codex chose them and Pranay has not confirmed them:
+   delayed delivery fails closed once the sender's own session or credential expires, and provenance
+   is kept for at most 24 hours. Notes: "Codex defaults (R22)".
+6. **H23, `GET /api/accounts`** (B4b): build it with owner consent per field, or deny it for good. It is refused today.
+7. **P2R-2:** whether contributors may start agent runs. Only managers can today.
+8. **P1R-1 / P1R-2, invitation cleanup:** expired and used invitations, and their directory routing rows,
+   are never pruned. This is storage only and gives no access.
+9. **Shlok's agreement on M1 versus ADRs 0034–0036:** an Agent never acts as its Person, collaborators
+   and proposals, and a lead's usage-paced queue. They came from upstream `main`.
 
 ## Rules and tools
 - `CLAUDE.md` holds the branch, commit and test rules (D5) and the gate commands.

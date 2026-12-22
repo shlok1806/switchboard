@@ -2688,3 +2688,10 @@ Gate: Worker 2382 passed / 0 failed / 2 skipped; lint and typecheck exit 0. D5: 
 - Finding 3 (partly fixed): sponsor logins are named only to People listers or the agent's managers. Run-owner logins stay visible, per Q1.
 - Tests: new `m1-p4-merge-review.test.ts`, 5 cases. Reverting the Organization fix fails both admin cases, and reverting the router fix fails the sponsor case. P4's own `m1-p4-roster.test.ts` is unchanged and passes.
 - Gate: Worker 2403 passed / 2 skipped; Dashboard 259; lint and typecheck exit 0. D5: only R16 differs.
+
+### OWNER RULING R23 — a caller-asserted Person is refused by `prepareManagedQuery` (2026-12-22)
+
+Pranay ruled, with the B4a-2 plan (`m1/p3/B4A2_PLAN.md`), that the native `connector.brief` case in `worker/test/managed-query-policy.test.ts` may change from 200 to 404.
+- **Why:** that case passed a bare `PersonActor` and an expiry that the caller asserted. Closing B1R-1 means `Channel.prepareManagedQuery` accepts only `{ token }`, verified by the Organization, and refuses every Person.
+- **Scope:** that one expectation only. The agent-credential 200 cases in the same test stay. The file is P3-added, not a D5 baseline file.
+- **Later:** B4b needs its own verified Person path for MCP connectors, never a caller-supplied Person ID.
