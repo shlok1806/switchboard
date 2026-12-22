@@ -677,7 +677,15 @@ export class Organization extends DurableObject<Env> {
             actions: humanActions(state, m.personId, workspaceId),
           }))
       : null;
-    const seesAgents = yours.includes("agent.view") || administrator(state, actor.personId);
+    // Agents, grants and runs here are Workspace data: seen only as identityCatalog sees them, by
+    // decide agent.view in this Workspace, or by managing the agent as a member of it. An
+    // Organization administrator outside the Workspace manages every agent but sees none here.
+    const seesAgents =
+      decide(actor, "agent.view", resource, {
+        ...this.context(state, actor, workspaceId, false, true),
+        managedPolicy: true,
+      }).decision === "allow";
+    const member = yours.length > 0;
     const principals = this.ctx.storage.sql
       .exec<{ body: string }>("SELECT body FROM principals ORDER BY id")
       .toArray()
@@ -700,7 +708,8 @@ export class Organization extends DurableObject<Env> {
     const agents = principals
       .map((principal) => ({ principal, grant: this.grantFor(principal.id, workspaceId) ?? null }))
       .filter(
-        ({ principal, grant }) => (seesAgents && grant !== null) || managesPrincipal(state, actor.personId, principal),
+        ({ principal, grant }) =>
+          (seesAgents && grant !== null) || (member && managesPrincipal(state, actor.personId, principal)),
       )
       .map(({ principal, grant }) => {
         const manages = managesPrincipal(state, actor.personId, principal);
@@ -734,7 +743,7 @@ export class Organization extends DurableObject<Env> {
           may: { revokeGrant: manages && grantAuthority, revokeExecutions: manages && revokeAuthority },
           executions: executions
             .filter((e) => e.principalId === principal.id)
-            .filter((e) => seesAgents || manages || e.ownerPersonId === actor.personId)
+            .filter((e) => seesAgents || (member && manages) || e.ownerPersonId === actor.personId)
             .sort((a, b) => b.startedAt - a.startedAt)
             .slice(0, 50),
         };
@@ -3912,15 +3921,18 @@ export class Organization extends DurableObject<Env> {
       // A run is seen as the roster shows it: in its own Workspace only. A bare agent is seen as
       // the agent catalog shows it: anywhere it holds a grant the caller may view agents in.
       const viewsAgentsIn = (w: string) =>
-        (humanActions(state, actor.personId, w).includes("agent.view") || administrator(state, actor.personId)) &&
-        !!this.grantFor(principal.id, w);
-      const sees =
-        managesPrincipal(state, actor.personId, principal) ||
-        (execution
-          ? viewsAgentsIn(execution.workspaceId)
-          : Object.keys(state.workspaces).some(
-              (w) => humanActions(state, actor.personId, w).includes("agent.view") && !!this.grantFor(principal.id, w),
-            ));
+        decide(
+          actor,
+          "agent.view",
+          { kind: "workspace", organizationId: state.organization.id, id: w },
+          { ...this.context(state, actor, w, false, true), managedPolicy: true },
+        ).decision === "allow" && !!this.grantFor(principal.id, w);
+      const manages = managesPrincipal(state, actor.personId, principal);
+      const sees = execution
+        ? // A run is Workspace data: its manager sees it only as a member there, as the roster does.
+          (manages && humanActions(state, actor.personId, execution.workspaceId).length > 0) ||
+          viewsAgentsIn(execution.workspaceId)
+        : manages || Object.keys(state.workspaces).some((w) => viewsAgentsIn(w));
       if (!sees) return false;
     }
     return true;

@@ -2672,3 +2672,19 @@ For B4a-2 (from the review):
 - A logged-out native session keeps renewing until its own expiry, because sessions are stateless and cannot be revoked server-side. Directory association and membership are still re-checked. This is accepted, as stated above.
 
 Gate: Worker 2382 passed / 0 failed / 2 skipped; lint and typecheck exit 0. D5: only R16 differs from bulletin.
+
+### P4 merge and its review (M1-P3-76, M1-P3-77)
+
+**M1-P3-76: bulletin b53cf75 (Package 4) merged into `bot/m1-p3-b4a`.**
+- One conflict, in `workspace-api.ts`: P3's bounded `authorityRequest(org.metadata)` is kept, followed by P4's refusal-reason helper.
+- P4's routes and RPC methods are classified (N14, N15, O17–O19, D06), along with two P3 entry points the inventory had not named (O20 spawn reservation, O21 stream leases).
+- New `native-rpc-inventory.test.ts` fails when a public Organization or IdentityDirectory method is unclassified. Checked by removing D06, which made it fail.
+- Gate: Worker 2398 passed / 2 skipped; CLI 717/717; Dashboard 259/259 and 253 screenshots; lint, typecheck and build exit 0. D5: only R16 differs from bulletin.
+
+**M1-P3-77: review fixes.** A fresh read-only reviewer covered M1-P3-72, M1-P3-73 and M1-P3-76 for permission bypasses, leaks and weakened tests.
+- M1-P3-72 and M1-P3-73: clean. Upstream added no Channel RPC. PR and branch links are permit-guarded. `reload` is legacy-only. Fixture changes follow upstream schema. Every baseline test matches bulletin, and test config is unchanged.
+- Finding 1 (confirmed, fixed): an Organization administrator outside a Workspace read its agents, grants and runs through the roster, and got run refusal reasons. `decide` refuses them `agent.view` there (`workspace_membership_required`), and `identityGrant` refuses them grants. The reviewer's suggested fix (decide only) was not enough, because `managesPrincipal` is true for every admin. So the managing path also requires membership of the Workspace.
+- Finding 2 (rejected): grant detail for agent viewers is owner ruling Q1.
+- Finding 3 (partly fixed): sponsor logins are named only to People listers or the agent's managers. Run-owner logins stay visible, per Q1.
+- Tests: new `m1-p4-merge-review.test.ts`, 5 cases. Reverting the Organization fix fails both admin cases, and reverting the router fix fails the sponsor case. P4's own `m1-p4-roster.test.ts` is unchanged and passes.
+- Gate: Worker 2403 passed / 2 skipped; Dashboard 259; lint and typecheck exit 0. D5: only R16 differs.

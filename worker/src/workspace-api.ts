@@ -246,7 +246,11 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         const value = JSON.parse(JSON.stringify(roster)) as {
           people: { personId: string }[] | null;
           agents:
-            | { executions: { ownerPersonId: string }[]; principal: { sponsor: { kind: string; id: string } } }[]
+            | {
+                manages: boolean;
+                executions: { ownerPersonId: string }[];
+                principal: { sponsor: { kind: string; id: string } };
+              }[]
             | null;
           you: { personId: string };
         };
@@ -254,7 +258,11 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
           value.you.personId,
           ...(value.people ?? []).map((p) => p.personId),
           ...(value.agents ?? []).flatMap((a) => [
-            ...(a.principal.sponsor.kind === "person" ? [a.principal.sponsor.id] : []),
+            // Run owners are named to agent viewers (owner ruling Q1). A sponsor is named only to
+            // whoever may list this Workspace's People or manages the agent.
+            ...(a.principal.sponsor.kind === "person" && (value.people !== null || a.manages)
+              ? [a.principal.sponsor.id]
+              : []),
             ...a.executions.map((e) => e.ownerPersonId),
           ]),
         ];
