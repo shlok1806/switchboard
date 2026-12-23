@@ -8,14 +8,14 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
 | `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-1, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-2, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 ## Packages
 - **P1, P2:** done, on bulletin.
 - **P3 (enforcement): in progress.** B1–B3 done and reviewed (verdict GO, M1-P3-70). B4a is split into six slices:
   - B4a-0 done (M1-P3-73): the Nov 29 WIP is on merged P3, and its 19 failures are fixed.
   - B4a-1 done (M1-P3-74/75): stream eligibility leases renew by non-secret reference. Lapsed or refused sockets are reclaimed. Revocation is measured reaching a live stream in under 2 s. Notes: "B4a-1".
-  - B4a-2 built, awaiting `/finish-slice` (review, commit, push): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
+  - B4a-2 done (M1-P3-80/81): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
   - B4a-3 to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
@@ -32,7 +32,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 
 ## Open decisions (Pranay)
 1. **P3 → bulletin merge** (P3_NO_MERGE). Not until all of P3 is complete and Pranay approves.
-2. **Before any deployment:** renewal cost per open stream, a per-user stream limit, and the shared alarm. One alarm runs at a time, so a job longer than about 5 seconds can let leases lapse. That fails closed (4403, then reconnect).
+2. **Before any deployment:** renewal cost per open stream, a per-user stream limit, and the shared alarm. One alarm runs at a time, so a job longer than about 5 seconds can let leases lapse. That fails closed (4403, then reconnect). Also check how production retries an alarm that throws, and fix the older gap where an ordinary job that throws loses itself and the due jobs after it (notes: "B4a-2 review", finding 3).
 3. **Logged-out native sessions** keep a live stream until the session's own expiry. Sessions are stateless; membership and association are still re-checked at every renewal. This is accepted for now. Server-side session revocation would close it.
 4. **Inventory PARTIAL rows** still have no `decide()`: Organization metadata and list (N01/N02, O12, D04), bootstrap and identity facts (O01, D01–D05), and `profiles` (D06). They need explicit exemptions or decisions in B4.
 5. **The two R22 defaults** (needed by B4a-4). Codex chose them and Pranay has not confirmed them:

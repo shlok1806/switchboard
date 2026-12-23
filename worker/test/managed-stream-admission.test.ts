@@ -298,6 +298,50 @@ describe("renewal of an admitted socket", () => {
     });
   });
 
+  // Review finding 1: a new socket must not push back a renewal that is nearly due.
+  it("never moves a nearly due renewal later when another socket is admitted", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    const due = await inside(f, async (object, state) => {
+      // The real alarm would run the job meanwhile: only the schedule is under test.
+      object.alarms.arm = async () => {};
+      await state.storage.deleteAlarm();
+      const ws = state.getWebSockets()[0] as WebSocket;
+      const notes = attached(ws);
+      const managedLease = { ...(notes.managedLease as StreamLease), leaseExpiresAt: Date.now() + 2400 };
+      ws.serializeAttachment({ ...notes, managedLease });
+      const at = Date.now() + 50;
+      state.storage.sql.exec("INSERT OR REPLACE INTO alarm_deadlines VALUES('stream-leases',?)", at);
+      return at;
+    });
+    await open(f, { token: f.token });
+    expect(await inside(f, (_object, state) => leaseRow(state))).toBe(due);
+  });
+
+  it("keeps the others' renewal armed when a socket that must wake sooner cannot be scheduled", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    const arms = { count: 0 };
+    const first = await inside(f, (object, state) => {
+      const real = object.alarms.arm.bind(object.alarms);
+      object.alarms.arm = async () => {
+        if (++arms.count === 1) throw new Error("the alarm cannot be set");
+        return real();
+      };
+      return leaseRow(state) as number;
+    });
+    // A session about to end needs its own, earlier run, so admission writes and arms a deadline.
+    const now = Date.now() - SESSION_TTL_SECONDS * 1000 + 3000;
+    const token = await signNativeSession(M1_SECRET, M1_ORIGIN, f.actor, "alice", now);
+    expect((await ask(f, { token })).status).toBe(503);
+    await inside(f, async (_object, state) => {
+      expect(arms.count).toBeGreaterThan(1);
+      expect(openSockets(state)).toHaveLength(1);
+      expect(leaseRow(state)).toBeLessThanOrEqual(first);
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(first);
+    });
+  });
+
   it("survives eviction: a woken Channel renews from the socket's attachment", async () => {
     const f = await subscribed();
     // The fixture links the Channel in memory only; a real link is stored.
@@ -403,6 +447,31 @@ describe("the shared alarm keeps renewal and the other jobs apart", () => {
       due(state, "stream-leases");
       await object.alarm();
       expect(attached(ws).managedLease?.leaseExpiresAt).toBeGreaterThan(seeded);
+    });
+  });
+
+  // Review finding 2: with every lease gone, an unreachable authority leaves nothing to retry.
+  it("stops once no lease is left, even while the authority cannot be named", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    await inside(f, async (object, state) => {
+      const original = object.env;
+      const failing = () => {
+        throw new Error("renewal failed");
+      };
+      Object.assign(object, { env: { ...original, ORGANIZATION: { getByName: failing } } });
+      const { ws } = due(state, "stream-leases");
+      const notes = attached(ws);
+      const managedLease = { ...(notes.managedLease as StreamLease), leaseExpiresAt: Date.now() - 1 };
+      ws.serializeAttachment({ ...notes, managedLease });
+      const outcome = await object.alarm().then(
+        () => "done",
+        (error: Error) => error.message,
+      );
+      Object.assign(object, { env: original });
+      expect(outcome).toBe("done");
+      expect(openSockets(state)).toHaveLength(0);
+      expect(leaseRow(state)).toBeUndefined();
     });
   });
 

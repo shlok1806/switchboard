@@ -1181,6 +1181,8 @@ export class Channel extends DurableObject<Env> {
         continue; // Renewal cannot extend it.
       else if (held.lease.leaseExpiresAt - now <= LEASE_RENEW_AHEAD_MS) due.push({ ws, held });
     }
+    // Nothing to ask the authority: it cannot fail this run, so a Channel with no lease left stops.
+    if (due.length === 0) return this.#scheduleLeaseRenewal();
     const org = this.env.ORGANIZATION.getByName(organizationId);
     await Promise.allSettled(
       due.map(async ({ ws, held }) => {
@@ -1240,19 +1242,15 @@ export class Channel extends DurableObject<Env> {
     }
   }
 
-  /** Wakes for the earliest renewal or reclaim any held lease needs, or clears the job. */
+  /**
+   * After a renewal run: wakes for the earliest renewal or reclaim any held lease needs, or
+   * clears the job. Only the run itself may call this, because it can move the deadline later.
+   */
   async #scheduleLeaseRenewal(): Promise<void> {
     let next: number | null = null;
     for (const ws of this.ctx.getWebSockets()) {
-      const held = heldLease(ws);
-      if (!held) continue;
-      // At least LEASE_RETRY_MS apart, so an unavailable authority is retried, not spun on; a capped
-      // lease is only reclaimed, at its deadline.
-      const at =
-        notes(ws).managedCapped === held.lease.leaseExpiresAt
-          ? held.lease.leaseExpiresAt
-          : Math.max(Date.now() + LEASE_RETRY_MS, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
-      next = next === null ? at : Math.min(next, at);
+      const at = leaseWake(ws);
+      if (at !== null) next = next === null ? at : Math.min(next, at);
     }
     await this.alarms.set("stream-leases", next);
   }
@@ -5662,7 +5660,8 @@ export class Channel extends DurableObject<Env> {
     } satisfies SocketNotes);
     let scheduled = true;
     try {
-      await this.#scheduleLeaseRenewal();
+      // Only ever sooner: new sockets must not put off a renewal the others are waiting for.
+      await this.alarms.wakeBy("stream-leases", leaseWake(server) ?? Date.now());
     } catch {
       scheduled = false;
     }
@@ -5670,8 +5669,10 @@ export class Channel extends DurableObject<Env> {
     if (scheduled && eligible(heldLease(server)?.lease)) return new Response(null, { status: 101, webSocket: client });
     this.#reclaimManaged(server);
     try {
-      // A failed arm leaves the deadline's row behind; without this socket it may not be needed.
-      await this.#scheduleLeaseRenewal();
+      // A failed arm leaves the deadline's row behind. With no lease left it goes; otherwise it
+      // stays, at worst early for the others, and is armed again.
+      if (this.ctx.getWebSockets().some((ws) => heldLease(ws) !== undefined)) await this.alarms.arm();
+      else await this.alarms.set("stream-leases", null);
     } catch {
       /* Best effort: a stray deadline only wakes the job, which finds nothing to renew. */
     }
@@ -6458,6 +6459,17 @@ function heldLease(ws: WebSocket): (HeldLease & { channel: string }) | undefined
   } catch {
     return undefined;
   }
+}
+
+/** When the renewal job must next look at `ws`, or null when it holds no lease. */
+function leaseWake(ws: WebSocket): number | null {
+  const held = heldLease(ws);
+  if (!held) return null;
+  // At least LEASE_RETRY_MS away, so an unavailable authority is retried, not spun on; a capped
+  // lease is only reclaimed, at its deadline.
+  return notes(ws).managedCapped === held.lease.leaseExpiresAt
+    ? held.lease.leaseExpiresAt
+    : Math.max(Date.now() + LEASE_RETRY_MS, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
 }
 
 /** What `ws` carries. */
