@@ -37,6 +37,7 @@ import type { RegistrationAcknowledgement } from "./registration-reservations";
 import {
   type HeldLease,
   LEASE_RENEW_AHEAD_MS,
+  LEASE_RETRY_MS,
   type LeaseSubject,
   leaseReplaces,
   type StreamLease,
@@ -168,7 +169,7 @@ import { Alarms } from "./alarms";
 import { ARTIFACTS_SCHEMA, type ArtifactResult, Artifacts } from "./artifacts";
 import { askChannel, type ChannelAnswer, type ChannelQuestion, DEFAULT_QUIET_CLAIM_HOURS } from "./ask";
 import type { Credential } from "./auth";
-import { devMode, readCookie, readNativeActor, sessionSecret } from "./auth";
+import { devMode, readCookie, readNativeActor, readNativeClaims, sessionSecret } from "./auth";
 import { Branches, type CodeEventResult } from "./branches";
 import { BRIEF_SCHEMA, Brief, type BriefResult, migrateBrief } from "./brief";
 import { type Caller, type ClaimRefusal, type ClaimResult, Claims } from "./claims";
@@ -205,7 +206,7 @@ import {
 import { ProxyCapture } from "./proxy-capture";
 import { jevFor } from "./relay/jev";
 import { interruptIntervalMs, interruptThreshold, Relay, relaySettings } from "./relay/relay";
-import { verifyPayload } from "./session";
+import { type NativeSessionClaims, verifyPayload } from "./session";
 import { migrateSkills, SKILLS_SCHEMA, type SkillResult, Skills, type UploadedChunk } from "./skills";
 import { StaleClaims } from "./stale-claims";
 import { StatusComments } from "./status-comment";
@@ -905,10 +906,27 @@ export class Channel extends DurableObject<Env> {
   /**
    * The shared alarm: runs each job whose deadline has come (the Task reconcile,
    * the Presence silence check). Each job schedules its own next run.
+   *
+   * Managed stream leases last 5 seconds, so their renewal runs first, and neither it nor the
+   * other jobs can stop the other by failing. `takeDue` has already taken its row, so a failed
+   * renewal is put back on the schedule. Every failure still leaves this method.
    */
   override async alarm(): Promise<void> {
     const due = this.alarms.takeDue();
-    try {
+    const failures: unknown[] = [];
+    const attempt = async (work: () => Promise<void>): Promise<boolean> => {
+      try {
+        await work();
+        return true;
+      } catch (error) {
+        failures.push(error);
+        return false;
+      }
+    };
+    if (due.has("stream-leases") && !(await attempt(() => this.#renewManagedLeases())))
+      await attempt(() => this.alarms.wakeBy("stream-leases", Date.now() + LEASE_RETRY_MS));
+    // In order; one that throws stops the ones after it.
+    await attempt(async () => {
       if (due.has("retention")) {
         let left = PRUNE_ROWS;
         const next = this.agents.prune((id) => {
@@ -925,10 +943,10 @@ export class Channel extends DurableObject<Env> {
       if (due.has("members")) await this.recheckMembers();
       if (due.has("hosts")) await this.hosts.alarm();
       if (due.has("directives")) await this.directives.alarm();
-      if (due.has("stream-leases")) await this.#renewManagedLeases();
-    } finally {
-      await this.alarms.arm();
-    }
+    });
+    await attempt(() => this.alarms.arm());
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Several alarm jobs failed.");
   }
 
   /** Deletes up to `count` of Agent `id`'s rows in `AGENT_TABLES`, retention pruning it: how many it deleted. */
@@ -1154,25 +1172,11 @@ export class Channel extends DurableObject<Env> {
     const organizationId = workspace ? workspaceParent(workspace) : null;
     if (binding.state !== "linked" || binding.version !== 1 || !workspace || !organizationId) return;
     const floor = () => new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(workspace);
-    const reclaim = (ws: WebSocket) => {
-      // Drop the lease first: a reclaimed socket is never renewed or reclaimed again.
-      note(ws, {
-        managedLease: undefined,
-        managedSubject: undefined,
-        managedChannel: undefined,
-        managedCapped: undefined,
-      });
-      try {
-        ws.close(4403, "Stream eligibility ended.");
-      } catch {
-        /* Already closed. */
-      }
-    };
     const due: { ws: WebSocket; held: HeldLease & { channel: string } }[] = [];
     for (const ws of this.ctx.getWebSockets()) {
       const held = heldLease(ws);
       if (!held) continue;
-      if (!streamLeaseCurrent(held.lease, binding, floor(), now)) reclaim(ws);
+      if (!streamLeaseCurrent(held.lease, binding, floor(), now)) this.#reclaimManaged(ws);
       else if (notes(ws).managedCapped === held.lease.leaseExpiresAt)
         continue; // Renewal cannot extend it.
       else if (held.lease.leaseExpiresAt - now <= LEASE_RENEW_AHEAD_MS) due.push({ ws, held });
@@ -1181,7 +1185,7 @@ export class Channel extends DurableObject<Env> {
     await Promise.allSettled(
       due.map(async ({ ws, held }) => {
         const remaining = held.lease.leaseExpiresAt - Date.now();
-        if (remaining <= 0) return reclaim(ws);
+        if (remaining <= 0) return this.#reclaimManaged(ws);
         let result: Awaited<ReturnType<typeof org.renewChannelLease>>;
         try {
           result = await authorityRequest(
@@ -1208,7 +1212,7 @@ export class Channel extends DurableObject<Env> {
         // Re-read after the await: the socket may have been renewed, replaced or closed meanwhile.
         const current = heldLease(ws);
         if (!current || current.lease.leaseExpiresAt !== held.lease.leaseExpiresAt) return;
-        if (!result.ok) return result.status === 503 ? undefined : reclaim(ws);
+        if (!result.ok) return result.status === 503 ? undefined : this.#reclaimManaged(ws);
         if (!leaseReplaces(current.lease, result.value, this.binding, floor(), Date.now())) return;
         // A lease capped by its session, credential or grant cannot be extended: stop asking,
         // and wake at its deadline to reclaim it.
@@ -1220,18 +1224,34 @@ export class Channel extends DurableObject<Env> {
     await this.#scheduleLeaseRenewal();
   }
 
+  /** Ends a managed socket whose eligibility is over. */
+  #reclaimManaged(ws: WebSocket): void {
+    // Drop the lease first: a reclaimed socket is never renewed or reclaimed again.
+    note(ws, {
+      managedLease: undefined,
+      managedSubject: undefined,
+      managedChannel: undefined,
+      managedCapped: undefined,
+    });
+    try {
+      ws.close(4403, "Stream eligibility ended.");
+    } catch {
+      /* Already closed. */
+    }
+  }
+
   /** Wakes for the earliest renewal or reclaim any held lease needs, or clears the job. */
   async #scheduleLeaseRenewal(): Promise<void> {
     let next: number | null = null;
     for (const ws of this.ctx.getWebSockets()) {
       const held = heldLease(ws);
       if (!held) continue;
-      // At least 250 ms apart, so an unavailable authority is retried, not spun on; a capped
+      // At least LEASE_RETRY_MS apart, so an unavailable authority is retried, not spun on; a capped
       // lease is only reclaimed, at its deadline.
       const at =
         notes(ws).managedCapped === held.lease.leaseExpiresAt
           ? held.lease.leaseExpiresAt
-          : Math.max(Date.now() + 250, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
+          : Math.max(Date.now() + LEASE_RETRY_MS, held.lease.leaseExpiresAt - LEASE_RENEW_AHEAD_MS);
       next = next === null ? at : Math.min(next, at);
     }
     await this.alarms.set("stream-leases", next);
@@ -1313,19 +1333,14 @@ export class Channel extends DurableObject<Env> {
     );
   }
 
-  /** Trusted internal RPC. Actor-free calls and unknown plans deny before content access. */
+  /**
+   * Trusted internal RPC. Actor-free calls and unknown plans deny before content access. The
+   * actor is a credential the Organization verifies, never a Person the caller names (B1R-1).
+   */
   async prepareManagedQuery(repo: string, preparation: ManagedPreparationRequest): Promise<Response> {
     if (
       this.binding.state !== "linked" ||
-      !preparation?.actor ||
-      typeof preparation.actor !== "object" ||
-      ("token" in preparation.actor
-        ? typeof preparation.actor.token !== "string" || preparation.actor.token.length > 4096
-        : preparation.actor.kind !== "person" ||
-          typeof preparation.actor.personId !== "string" ||
-          typeof preparation.actor.githubId !== "string" ||
-          !Number.isFinite(preparation.credentialExpiresAt) ||
-          (preparation.credentialExpiresAt ?? 0) <= Date.now()) ||
+      !credentialActor(preparation?.actor) ||
       (preparation.selectors !== undefined &&
         (typeof preparation.selectors !== "string" || preparation.selectors.length > 8192)) ||
       preparation.generation !== this.binding.generation ||
@@ -1384,9 +1399,6 @@ export class Channel extends DurableObject<Env> {
       const org = this.env.ORGANIZATION.getByName(organizationId);
       const input: ChannelAuthorization = {
         actor,
-        ...(preparation?.credentialExpiresAt === undefined
-          ? {}
-          : { credentialExpiresAt: preparation.credentialExpiresAt }),
         action: route.action,
         generation: binding.generation,
         requestId: crypto.randomUUID(),
@@ -3417,6 +3429,8 @@ export class Channel extends DurableObject<Env> {
    * someone removed from the repo stops seeing the Channel even without a new call.
    */
   private async recheckMembers(): Promise<void> {
+    // A deadline left from before the link: managed sockets answer to their lease, not to GitHub.
+    if (this.managedClosed()) return;
     const persons = new Set(this.ctx.getWebSockets().flatMap((ws) => this.socketIdentityTags(ws).slice(0, 1)));
     await this.access.recheck(persons);
     await this.watchMembers();
@@ -5485,9 +5499,11 @@ export class Channel extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     if (this.binding.state === "linked" && new URL(request.url).pathname === POLICY_INVALIDATION_PATH)
       return this.invalidateManagedFetch(request);
+    const url = new URL(request.url);
+    const managedRepo = MANAGED_STREAM_PATH.exec(url.pathname)?.[1];
+    if (managedRepo !== undefined) return this.#admitManagedStream(request, url, managedRepo);
     if (this.managedClosed()) return new Response("Managed Channel access is closed until P3.", { status: 403 });
     const generation = this.binding.generation;
-    const url = new URL(request.url);
     if (url.searchParams.has("generation") && Number(url.searchParams.get("generation")) !== generation)
       return new Response("Binding changed", { status: 403 });
     const name = url.searchParams.get("person");
@@ -5534,6 +5550,153 @@ export class Channel extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  /**
+   * B4a-2: admits a WebSocket to a linked Channel. Who it is comes only from the credential
+   * verified here (a native session by header or same-origin cookie, or an agent credential by
+   * header), never from the query, a header naming someone, or a frame. The Organization decides
+   * `channel.subscribe`, and the socket holds the lease it issued, which the alarm renews.
+   *
+   * This is eligibility only. No frame is accepted from the socket and none is sent to it yet
+   * (B4a-3, B4a-4): it gets no backlog or roster, its Person does not join, and its attachment
+   * names no Agent, which would start Directive delivery.
+   */
+  async #admitManagedStream(request: Request, url: URL, repo: string): Promise<Response> {
+    const denied = () => managedError(404, "resource_denied");
+    const unavailable = () => managedError(503, "authority_unavailable");
+    const binding = this.bindingState();
+    const { workspace, generation } = binding;
+    const organizationId = workspace ? workspaceParent(workspace) : null;
+    if (
+      request.method !== "GET" ||
+      request.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
+      !this.bindingCurrent(generation, true) ||
+      !workspace ||
+      !binding.operation ||
+      !organizationId ||
+      !this.env.CHANNEL.idFromName(repo).equals(this.ctx.id)
+    )
+      return denied();
+    // `after` is checked now and used once backlogs open (B4a-4). A credential in the URL, a
+    // named identity and `host` are refused like any other parameter.
+    const query = [...url.searchParams];
+    if (
+      query.length > 1 ||
+      query.some(([key, value]) => key !== "after" || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+    )
+      return denied();
+
+    const authorization = request.headers.get("Authorization");
+    let actor: ChannelAuthorization["actor"];
+    let login: PersonName | null = null;
+    let credentialExpiresAt: number | undefined;
+    if (authorization?.startsWith("Bearer m1.")) actor = { token: authorization.slice("Bearer ".length).trim() };
+    else {
+      // A browser sends the cookie on a cross-site upgrade too, so it needs this very origin.
+      if (authorization === null && request.headers.get("Origin") !== url.origin) return denied();
+      let claims: NativeSessionClaims | null;
+      try {
+        claims = await authorityRequest(() => readNativeClaims(request, url, this.env));
+      } catch {
+        return unavailable();
+      }
+      if (claims === null) return denied();
+      actor = claims.actor;
+      login = claims.login;
+      credentialExpiresAt = claims.expiresAt;
+    }
+
+    const org = this.env.ORGANIZATION.getByName(organizationId);
+    let issued: Awaited<ReturnType<typeof org.issueChannelLease>>;
+    try {
+      issued = await authorityRequest(
+        async () =>
+          await org.issueChannelLease({
+            actor,
+            ...(credentialExpiresAt === undefined ? {} : { credentialExpiresAt }),
+            action: "channel.subscribe",
+            generation,
+            requestId: crypto.randomUUID(),
+            resource: {
+              kind: "workspace",
+              organizationId,
+              id: workspace,
+              channel: repo,
+              targetId: "stream",
+              operation: "stream.subscribe",
+            },
+          }),
+      );
+    } catch {
+      return unavailable();
+    }
+    if (!issued.ok) return denied();
+    const { value: lease, subject } = issued;
+
+    let agent: Agent | null = null;
+    if (subject.kind === "execution") {
+      agent = this.#admittedAgent(subject.executionId);
+      if (agent === null) return denied();
+    }
+    const person = agent?.person ?? login;
+    if (person === null) return denied();
+    // Everything that may have changed across an await, read again at this moment. The binding
+    // comes first: only a linked Channel gets the permit tables this constructor creates.
+    const eligible = (held: StreamLease | undefined): boolean =>
+      this.bindingCurrent(generation, true) &&
+      this.binding.workspace === workspace &&
+      this.binding.operation === binding.operation &&
+      streamLeaseCurrent(held, this.binding, new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(workspace)) &&
+      (subject.kind !== "execution" ||
+        (agent !== null && this.registeredExecutionActive(agent.id, subject.executionId)));
+    if (!eligible(lease)) return denied();
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(
+      server,
+      this.socketTags(agent === null ? [person] : [person, agentTag(agent.id)], generation),
+    );
+    server.serializeAttachment({
+      managedLease: lease,
+      managedSubject: subject,
+      managedChannel: repo,
+    } satisfies SocketNotes);
+    let scheduled = true;
+    try {
+      await this.#scheduleLeaseRenewal();
+    } catch {
+      scheduled = false;
+    }
+    // The lease it holds now: the renewal job may have replaced the one issued above.
+    if (scheduled && eligible(heldLease(server)?.lease)) return new Response(null, { status: 101, webSocket: client });
+    this.#reclaimManaged(server);
+    try {
+      // A failed arm leaves the deadline's row behind; without this socket it may not be needed.
+      await this.#scheduleLeaseRenewal();
+    } catch {
+      /* Best effort: a stray deadline only wakes the job, which finds nothing to renew. */
+    }
+    return scheduled ? denied() : unavailable();
+  }
+
+  /** The one local Agent an execution is registered to, or null: also when none was ever registered here. */
+  #admittedAgent(executionId: string): Agent | null {
+    let rows: { agent: AgentId }[];
+    try {
+      rows = this.ctx.storage.sql
+        .exec<{ agent: AgentId }>(
+          "SELECT agent FROM m1_agent_executions WHERE executionId=? AND active=1 LIMIT 2",
+          executionId,
+        )
+        .toArray();
+    } catch (error) {
+      // The table is made by the first managed registration.
+      if (error instanceof Error && error.message.includes("no such table: m1_agent_executions")) return null;
+      throw error;
+    }
+    const [row] = rows;
+    return row !== undefined && rows.length === 1 ? (this.agents.find(row.agent) ?? null) : null;
+  }
+
   /** Generation zero is implicit for legacy and never-linked sockets. */
   private socketTags(identity: string[], generation: number): string[] {
     return generation === 0 ? identity : [...identity, `binding:${generation}`];
@@ -5555,6 +5718,15 @@ export class Channel extends DurableObject<Env> {
    * over HTTP.
    */
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    // An admitted managed socket: no frame of its is read until each has its own check (B4a-3).
+    if (this.binding.state === "linked" && this.binding.workspace !== null) {
+      const held = heldLease(ws);
+      if (held !== undefined) {
+        const floor = new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(this.binding.workspace);
+        if (!streamLeaseCurrent(held.lease, this.binding, floor)) this.#reclaimManaged(ws);
+        return;
+      }
+    }
     // No transition has ever occurred at generation zero. Missing tags remain
     // generation zero after a restart; a later transition checks them as stale.
     if (
@@ -5816,7 +5988,7 @@ export class Channel extends DurableObject<Env> {
   }
 
   /** All delayed Directive callbacks resolve native evidence through one boundary.
-   * Transport admission remains closed until authenticated recipient leases exist.
+   * No admitted socket names its Agent yet, so none is a recipient (B4a-4).
    */
   private async dispatchManagedDirective(
     ws: WebSocket,
@@ -6159,7 +6331,7 @@ export class Channel extends DurableObject<Env> {
   }
 
   /** Every callback dispatch uses this fence, including callbacks outside broadcast.
-   * Linked sockets remain closed until the authenticated transport installs leases.
+   * Nothing is sent to a linked Channel's sockets until each recipient is checked (B4a-4).
    * The legacy branch does not deserialize attachments or touch storage.
    */
   private send(ws: WebSocket, message: Parameters<typeof send>[1]): boolean {
@@ -6215,6 +6387,16 @@ const RECENT_LOCAL_EVENTS = 5000;
 /** Why a machine that is attached keeps no history to read: its switchboard is from before ADR 0037. */
 function oldSwitchboard(holder: string): string {
   return `history unavailable: ${holder} runs a switchboard from before local history; update it to read its history`;
+}
+
+/** Where the Worker forwards a managed WebSocket upgrade: the route it came in on, with the canonical repo. */
+const MANAGED_STREAM_PATH = /^\/r\/([^/]+\/[^/]+)\/api\/stream$/;
+
+/** An agent credential to verify and nothing beside it, so no caller can name a Person (B1R-1). */
+function credentialActor(actor: unknown): actor is { token: string } {
+  if (!actor || typeof actor !== "object" || Object.keys(actor).join() !== "token") return false;
+  const { token } = actor as { token: unknown };
+  return typeof token === "string" && token.length <= 4096;
 }
 
 /** The tag on a WebSocket opened with an Agent's token. */

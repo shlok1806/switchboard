@@ -2695,3 +2695,39 @@ Pranay ruled, with the B4a-2 plan (`m1/p3/B4A2_PLAN.md`), that the native `conne
 - **Why:** that case passed a bare `PersonActor` and an expiry that the caller asserted. Closing B1R-1 means `Channel.prepareManagedQuery` accepts only `{ token }`, verified by the Organization, and refuses every Person.
 - **Scope:** that one expectation only. The agent-credential 200 cases in the same test stay. The file is P3-added, not a D5 baseline file.
 - **Later:** B4b needs its own verified Person path for MCP connectors, never a caller-supplied Person ID.
+
+### B4a-2 — authenticated managed admission and B1R-1 (built, not yet reviewed)
+
+Plan: `m1/p3/B4A2_PLAN.md`. A linked Channel admits a WebSocket for a verified Person or agent. The socket holds a renewing eligibility lease and closes with 4403 when eligibility ends. No data flows yet: inbound frames are B4a-3 and outbound frames are B4a-4.
+
+**Admission** (`Channel.#admitManagedStream`).
+- Who it is comes only from the credential verified there: a native session by header, a native session by cookie with this exact `Origin`, or an agent credential by header. A credential in the URL, an asserted identity, `host`, and any query key but one well-formed `after` are 404.
+- The session's actor, login and expiry come from one verified payload (`verifyNativeSessionClaims`, `readNativeClaims`), so they cannot disagree.
+- The Worker forwards only the credential headers, `Origin` and the query, and returns the response untouched. It puts no timeout around the call, because a timeout after accept would orphan a socket. Each authority call inside has its own 2 s bound, so a Person waits at most about 4 s.
+- An agent must have exactly one active local registration. A missing table means no match (404).
+- The binding, the revision floor and the local execution are read again after the lease arrives, with no await before accept, and once more after renewal is scheduled. If that second check or the scheduling fails, the socket is closed, its lease dropped and the schedule recomputed.
+- The attachment holds exactly `managedLease`, `managedSubject` and `managedChannel`. An `agent` there would start Directive delivery.
+
+**Alarm** (owner addition).
+- `stream-leases` runs first. If it throws, it is rescheduled 250 ms later, the other due jobs still run, and the error is rethrown at the end. Two failures are rethrown together as an `AggregateError`.
+- A job among the others that throws still stops the ones after it, as before.
+- **Known limit, to settle before any deployment:** a Durable Object runs one alarm at a time, so a job longer than about 5 seconds can still let leases lapse. It fails closed: sockets close with 4403 and clients reconnect. This slice does not redesign the alarm.
+
+**Members.** `recheckMembers` returns at once on a Channel that is not legacy, so a deadline left from before the link neither asks GitHub nor closes managed sockets.
+
+**B1R-1 closed.** `prepareManagedQuery` accepts only `{ token }`, and `credentialExpiresAt` is gone from its request. R23 changed the one expectation it named.
+
+**Tests.** New `worker/test/managed-stream-admission.test.ts`, 76 cases, plus seven more refused inputs in `managed-query.test.ts`. All 16 mutations were caught, each in a scratch copy beside an unmutated control that passed:
+- Admission: no scheduling call, no `Origin` check, no fence before accept, no fence after scheduling, no query allowlist, `agent` on the attachment, no execution recheck, two registrations accepted, no schedule cleanup.
+- Alarm and closing: `stream-leases` last, a renewal failure stopping the other jobs, renewal not rescheduled, the error hidden, no `recheckMembers` guard, no reclaim on a lapsed frame.
+- B1R-1: a Person accepted by `prepareManagedQuery`.
+
+**Differences from the plan.**
+- `worker/src/stream-lease.ts` was not in the plan. It gains one constant, `LEASE_RETRY_MS = 250`, which names the 250 ms that `#scheduleLeaseRenewal` already used, because the alarm now needs the same delay to reschedule a failed renewal. No lease rule changed: `streamLeaseCurrent`, `leaseReplaces`, `leaseSubject` and `LEASE_RENEW_AHEAD_MS` are identical to M1-P3-79.
+- If renewal and another job both fail, `alarm()` throws both as an `AggregateError`. The plan did not cover that case.
+- Added tests: the runtime's own alarm fails one renewal and the stream survives; every refusal also asserts that no socket was ever accepted.
+
+**For later slices.**
+- CLI streams send `?token=`, so on a linked Channel they get 404. They need an `Authorization` header: agents in B4a-4, the Host supervisor in B4a-5.
+- The Dashboard connects to a linked Channel and shows "live" while receiving nothing until B4a-4.
+- B4b needs its own verified Person path for MCP connectors.

@@ -105,16 +105,15 @@ describe("shared query real Organization/decide matrix", () => {
           })),
         ];
         if (denial === "none") {
+          // R23: a caller-asserted Person is refused, even a real member with a live expiry (B1R-1).
           const native = await object.prepareManagedQuery(f.repo, {
             id: "connector.brief",
             actor: f.actor,
             generation: 1,
             credentialExpiresAt: Date.now() + 10000,
-          });
-          expect(native.status).toBe(200);
-          expect(await native.json()).toEqual({
-            pages: [{ page: "guide", title: "Guide", text: "Shared guide", version: 1 }],
-          });
+          } as never);
+          expect(native.status).toBe(404);
+          expect(await native.json()).toEqual({ ok: false, reason: "resource_denied" });
           const lookup = async (about: string) =>
             object.prepareManagedQuery(f.repo, {
               id: "connector.channel",

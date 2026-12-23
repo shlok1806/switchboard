@@ -104,10 +104,9 @@ export const MANAGED_PREPARATIONS = {
 export type ManagedPreparationId = keyof typeof MANAGED_PREPARATIONS;
 export interface ManagedPreparationRequest {
   id: ManagedPreparationId;
-  actor: import("./organization").ChannelAuthorization["actor"];
+  /** An agent credential the Organization verifies itself. A caller-asserted Person is refused (B1R-1). */
+  actor: { token: string };
   generation: number;
-  /** Required for a native Person resolved from an expiring session by the caller. */
-  credentialExpiresAt?: number;
   /** Parsed by the same bounded selectors as HTTP; never authority metadata. */
   selectors?: string;
 }

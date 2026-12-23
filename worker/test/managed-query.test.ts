@@ -195,6 +195,24 @@ describe("shared managed query handler matrix", () => {
         generation: 1,
         credentialExpiresAt: 0,
       },
+      // B1R-1: no Person is accepted from a caller, whatever expiry it claims.
+      {
+        id: "connector.brief",
+        actor: { kind: "person", personId: "owner", githubId: "1" },
+        generation: 1,
+        credentialExpiresAt: Date.now() + 60_000,
+      },
+      { id: "connector.brief", actor: { token: "m1.query-fixture", personId: "owner" }, generation: 1 },
+      {
+        id: "connector.brief",
+        actor: { token: "m1.query-fixture", kind: "person", personId: "owner", githubId: "1" },
+        generation: 1,
+        credentialExpiresAt: Date.now() + 60_000,
+      },
+      { id: "connector.brief", actor: {}, generation: 1 },
+      { id: "connector.brief", actor: ["m1.query-fixture"], generation: 1 },
+      { id: "connector.brief", actor: { token: 7 }, generation: 1 },
+      { id: "connector.brief", actor: { token: `m1.${"x".repeat(4096)}` }, generation: 1 },
       { id: "connector.channel", actor: { token: "m1.query-fixture" }, generation: 1, selectors: {} },
     ]) {
       const f = fixture();

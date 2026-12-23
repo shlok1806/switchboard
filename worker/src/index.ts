@@ -32,10 +32,16 @@ import type {
   RelayResponse,
   TaskNumber,
 } from "../../shared/src/index";
-import { MAX_ADDRESSEES, MAX_EVENT_IDS, MAX_HISTORY_LIMIT, MAX_UPDATE_LENGTH } from "../../shared/src/index";
+import {
+  MAX_ADDRESSEES,
+  MAX_EVENT_IDS,
+  MAX_HISTORY_LIMIT,
+  MAX_UPDATE_LENGTH,
+  SESSION_COOKIE,
+} from "../../shared/src/index";
 import { type AgentRoute, handleAgentRoute, matchAgentRoute } from "./agents-api";
 import { handleArtifactRoute, matchArtifactRoute } from "./artifacts-api";
-import { channelRepo, devMode, readCredential } from "./auth";
+import { channelRepo, devMode, readCookie, readCredential } from "./auth";
 import { handleAuthRoute, isAuthRoute } from "./auth-api";
 import { handleBranchRoute, matchBranchRoute } from "./branches-api";
 import { handleBriefRoute, matchBriefRoute } from "./brief-api";
@@ -187,6 +193,27 @@ async function handleStream(request: Request, url: URL, channel: ChannelStub, ca
   return channel.fetch(target, { headers: { Upgrade: "websocket" } });
 }
 
+/**
+ * A WebSocket upgrade with a managed credential (B4a-2). The Channel authenticates and admits it
+ * itself, so it gets the credential headers and the query, and nothing else the client sent. The
+ * response goes back untouched: a socket cannot be copied, and timing it out here could orphan
+ * one the Channel had already accepted.
+ */
+async function openManagedStream(request: Request, url: URL, channel: ChannelStub, repo: string): Promise<Response> {
+  const headers = new Headers({ Upgrade: "websocket" });
+  for (const name of ["Authorization", "Origin"]) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  const session = readCookie(request, SESSION_COOKIE);
+  if (session !== null) headers.set("Cookie", `${SESSION_COOKIE}=${session}`);
+  try {
+    return await channel.fetch(`${url.origin}/r/${repo}/api/stream${url.search}`, { headers });
+  } catch {
+    return fail(503, "authority_unavailable");
+  }
+}
+
 export const ROUTES = new Set([
   "POST /api/join",
   "GET /api/events",
@@ -293,6 +320,8 @@ async function handleChannel(request: Request, url: URL, env: Env, repo: string,
   if (!credential.ok) return fail(credential.status, credential.reason);
   const channel = channelOf(env, repo);
   if ("managed" in credential) {
+    if (route === "GET /api/stream" && request.headers.get("Upgrade")?.toLowerCase() === "websocket")
+      return openManagedStream(request, url, channel, repo);
     try {
       const binding = await authorityRequest(async () => await channel.bindingState());
       const response = await channel.managedRequest(request, repo);

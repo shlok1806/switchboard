@@ -118,12 +118,26 @@ export function signNativeSession(
     exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS,
   });
 }
+/** What one verified native session says: who, their GitHub login (lowercased) and when it ends, in ms. */
+export interface NativeSessionClaims {
+  actor: import("../../shared/src/m1").PersonActor;
+  login: PersonName;
+  expiresAt: number;
+}
 export async function verifyNativeSession(
   secret: string,
   issuer: string,
   token: string,
   now = Date.now(),
 ): Promise<import("../../shared/src/m1").PersonActor | null> {
+  return (await verifyNativeSessionClaims(secret, issuer, token, now))?.actor ?? null;
+}
+export async function verifyNativeSessionClaims(
+  secret: string,
+  issuer: string,
+  token: string,
+  now = Date.now(),
+): Promise<NativeSessionClaims | null> {
   const p = await verifyPayload(secret, token);
   if (
     p?.kind !== "native-session" ||
@@ -142,5 +156,5 @@ export async function verifyNativeSession(
   )
     return null;
   const actor = { kind: "person", personId: p.personId, githubId: p.githubId };
-  return validPerson(actor) ? actor : null;
+  return validPerson(actor) ? { actor, login: p.login.toLowerCase(), expiresAt: p.exp * 1000 } : null;
 }

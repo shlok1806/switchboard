@@ -26,6 +26,9 @@ export interface HeldLease {
 /** Renewal starts this long before expiry, so one bounded authority call fits before it. */
 export const LEASE_RENEW_AHEAD_MS = 2500;
 
+/** The least time between two tries, so an unavailable authority is retried, not spun on. */
+export const LEASE_RETRY_MS = 250;
+
 /** Synchronous boundary; never extends the authority's absolute deadline. */
 export function streamLeaseCurrent(
   lease: StreamLease | null | undefined,

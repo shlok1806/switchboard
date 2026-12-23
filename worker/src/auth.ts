@@ -10,8 +10,9 @@ import { parseCredential } from "./executions";
 import {
   DEV_SESSION_SECRET,
   MIN_SESSION_SECRET_LENGTH,
+  type NativeSessionClaims,
   tokenHash,
-  verifyNativeSession,
+  verifyNativeSessionClaims,
   verifySession,
 } from "./session";
 
@@ -134,6 +135,11 @@ export async function readNativeActor(
   url: URL,
   env: Env,
 ): Promise<import("../../shared/src/m1").PersonActor | null> {
+  return (await readNativeClaims(request, url, env))?.actor ?? null;
+}
+
+/** The same check, with the session's login and expiry, all from the one verified payload. */
+export async function readNativeClaims(request: Request, url: URL, env: Env): Promise<NativeSessionClaims | null> {
   const authorization = request.headers.get("Authorization");
   const token =
     authorization === null
@@ -145,8 +151,8 @@ export async function readNativeActor(
     return null;
   const secret = sessionSecret(env, devMode(env, url));
   if (!secret) return null;
-  const actor = await verifyNativeSession(secret, url.origin, token);
-  return actor && (await env.IDENTITY_DIRECTORY.getByName("directory-v1").associated(actor)) ? actor : null;
+  const claims = await verifyNativeSessionClaims(secret, url.origin, token);
+  return claims && (await env.IDENTITY_DIRECTORY.getByName("directory-v1").associated(claims.actor)) ? claims : null;
 }
 
 /** Managed bearer authentication is isolated from all legacy Channel paths. */
