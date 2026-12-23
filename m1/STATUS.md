@@ -8,7 +8,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
 | `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-2, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-3, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 ## Packages
 - **P1, P2:** done, on bulletin.
@@ -16,17 +16,17 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
   - B4a-0 done (M1-P3-73): the Nov 29 WIP is on merged P3, and its 19 failures are fixed.
   - B4a-1 done (M1-P3-74/75): stream eligibility leases renew by non-secret reference. Lapsed or refused sockets are reclaimed. Revocation is measured reaching a live stream in under 2 s. Notes: "B4a-1".
   - B4a-2 done (M1-P3-80/81/82): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
-  - B4a-3 built (M1-P3-84), independent review pending: an agent's `hook` is the one inbound frame open, each with its own permit, in order, within per-sender limits. Notes: "B4a-3 — inbound `hook`".
+  - B4a-3 done (M1-P3-84/85): an agent's `hook` is the one inbound frame open, each with its own permit, in order, within per-sender limits. Notes: "B4a-3 — inbound `hook`".
   - B4a-4a to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: close B4a-3, then B4a-4a
-- B4a-3 (`m1/p3/B4A3_PLAN.md`) is committed and passes the full gate; its independent review is pending. Every
-  W01–W09 frame but `hook` stays closed until its slice below.
+## Next slice: B4a-4a
+- Not started; it needs a plan and open decision 10 first. Every W01–W09 frame but `hook` stays closed until its
+  slice below.
 - The sender is the socket's verified subject (`managedSubject`), never a name in the frame.
 - Owner decisions from B4a-2 that still hold (`m1/p3/B4A2_PLAN.md`): no credentials in the URL, no caller-asserted Person, and no merge into bulletin or deploy until all of P3 is complete and Pranay approves.
-- After B4a-3 (B4a-4 is split in three, owner decision D2):
+- The slices (B4a-4 is split in three, owner decision D2):
   - **B4a-4a:** the send fence, W10, W11, W18 acks and inbound `proxy`; then the CLI stream, with hook batching.
     The managed CLI opens no stream today: `follow()` refuses. It must send an `Authorization` header, never
     `?token=`, and must not stream before W18 acks are open **and the audit volume is settled**:
@@ -54,6 +54,11 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
    are never pruned. This is storage only and gives no access.
 9. **Shlok's agreement on M1 versus ADRs 0034–0036:** an Agent never acts as its Person, collaborators
    and proposals, and a lead's usage-paced queue. They came from upstream `main`.
+10. **Two limits for managed hooks** (needed by B4a-4a, before the CLI streams to linked Channels). Notes: "B4a-3 review".
+    - **Touched files per agent:** there is no cap. By estimate, an agent at its full rate could bring the Channel
+      near its memory limit in about an hour. Pick a cap, and whether the oldest file or the new one is dropped.
+    - **Channel frame budget:** 5 busy executions can spend its burst and 10 its refill, so one Person with many
+      runs can crowd out others. Add a per-owner share, or accept it.
 
 ## Rules and tools
 - `CLAUDE.md` holds the branch, commit and test rules (D5) and the gate commands.

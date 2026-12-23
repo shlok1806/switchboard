@@ -2760,7 +2760,7 @@ Pranay approved the B4a-3 plan (`m1/p3/B4A3_PLAN.md`) with these decisions and c
 - **Change 2, rollback:** `touchAgent` changes the roster's memory and the socket attachment, not only SQL. A frame that is refused or rolled back leaves no sign of life.
 - **Change 3, requirement for B4a-4a.** Each hook frame adds two Organization audit rows (`permit_issued` and the exported outcome), kept 90 days. `Organization.cleanup()` deletes at most 100 audit rows per run, and runs with a mutation, an integration permit or the daily alarm. The Dashboard audit page loads 10 pages of 100, oldest first, so it shows only the oldest 1,000 records. B4a-4a must make cleanup keep up, show the newest records first, and keep admin decisions easy to find among frame records.
 
-### B4a-3 — inbound `hook` on managed sockets
+### B4a-3 — inbound `hook` on managed sockets (M1-P3-84, review fixes M1-P3-85)
 
 Plan: `m1/p3/B4A3_PLAN.md`; owner decisions above. An admitted agent's socket may send one frame, `hook`. Every other frame, and every frame of a Person, has no effect, no answer and no sign of life. Nothing is sent to a managed socket yet.
 
@@ -2818,3 +2818,22 @@ The 47th drops the subject-kind check in `issueStreamPermit`. No test can fail, 
 - Past 1,000 known senders, those whose bucket is full again are forgotten. The plan set no bound on that map.
 
 **Gate** (`~/code/m1-logs/B4a-3/`). Every command exits 0. Worker 2550 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 259/259 and build (unchanged, so no screenshots). D5: only `managed-registration.test.ts` (R16) differs from bulletin.
+
+#### B4a-3 review (fresh context) and fixes (M1-P3-85)
+
+The review of `a62c825..a9d9e13` found no permission bypass, no secret leak and no weakened test. Each finding was checked in the code. For findings 1, 3 and 4 a test was written that failed on M1-P3-84.
+
+1. **Medium, fixed for other agents; a limit is still undecided.** One agent's touched-files list has no bound, and the Relay loaded every other live Agent's list for each Event before it noticed the Channel is linked. Now `Relay.plan` leaves out an Agent that may not hear about the Event before loading anything about it. On a legacy Channel that check always passes, so nothing changes there. Measured locally, with one agent holding 180,000 files, another agent's frame of 50 Events took about 1,200 ms before and 6 ms after.
+   Still open: the list itself. At the full rate (60 frames × 50 new paths) an agent adds 3,000 files a minute, in SQL and in memory. By estimate, about an hour of that nears the Durable Object's memory limit, which would restart the Channel for everyone. The same agent's own frame then costs about 130 ms. A cap is a new product limit, so it is an open decision in STATUS.
+2. **Low, not changed; open decision.** Valid hooks from many executions can use up the Channel's bucket: 5 executions its burst, 10 its refill. An execution that may subscribe but not write also spends it, because only the Organization knows. The numbers are the approved plan's, and owner change 1 covers junk, which still spends nothing of it.
+3. **Low, fixed.** A lease renewed at policy revision N+1 did not raise the revision floor, so a permit issued at N could still commit until the policy push arrived: at most one frame, within the permit's 2 s. `#commitFrame` now refuses a permit older than the lease the socket holds.
+4. **Low, fixed.** `recentLocal` outlived an unlink, so a `command` Event taken in while linked could be read by its ID through the legacy `GET /api/events`. `prepareBinding` now clears it when a linked Channel starts to unlink.
+5. **Low, fixed.** A test comment said that only the kind check refuses a Person. The credential lookup refuses it too.
+
+Also noted: a text frame `ping` gets the runtime's `pong`, as recorded for B4a-2. It is the one answer a managed socket gets. The runtime sends it, not the Channel, and it carries nothing.
+
+Three more mutations, one per fix, each caught by exactly one test: the Relay's early check, the permit against the lease's revision, and clearing `recentLocal`. That makes 50: 49 fail a test and 1 fails typecheck. The frame tests are now 69.
+
+**Second pass on M1-P3-85: GO** for pushing the feature branch. Findings 3, 4 and 5 are closed. Finding 1 is closed for loading other Agents' lists. It asked that the two open points be settled before the CLI streams to linked Channels (B4a-4a). No new finding.
+
+**Gate after the fixes** (`~/code/m1-logs/B4a-3/after-review/`). Every command exits 0. Worker 2553 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 259/259 and build. D5: only `managed-registration.test.ts` (R16) differs from bulletin.
