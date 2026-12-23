@@ -49,6 +49,8 @@ type Frames = Inside & {
   insert(id: string, event: unknown): unknown;
   registerAgent(person: string, request: object): Promise<{ ok: boolean }>;
   bindingState(): object;
+  finishBinding(workspace: string, operation: string, generation: number, unlink: boolean): boolean;
+  eventsById(ids: readonly string[]): unknown[];
 };
 const inside = <T>(f: Fixture, work: (object: Frames, state: DurableObjectState) => T | Promise<T>) =>
   insideChannel(f, (object, state) => work(object as Frames, state));
@@ -365,6 +367,35 @@ describe("an agent's hook", () => {
     const organization = await runInDurableObject(f.org, (_object, state) => dump(state));
     expect(organization).toContain("frame.hook");
     expect(organization).not.toContain(marker);
+  });
+
+  it("forgets its command text on unlink, before legacy reads by ID open again", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    const id = crypto.randomUUID();
+    await send(f, hook(f.targetId, { id, type: "command", payload: { command: "echo private", exitCode: 0 } }));
+    await storeBinding(f);
+    await inside(f, (object) => {
+      expect([...object.recentLocal.keys()]).toEqual([id]);
+      expect(object.prepareBinding(f.workspaceId, "unlink", 1, true)).toBe(true);
+      expect(object.finishBinding(f.workspaceId, "unlink", 2, true)).toBe(true);
+      expect(object.bindingState()).toMatchObject({ state: "unlinked", workspace: null });
+      expect(object.eventsById([id])).toEqual([]);
+    });
+  });
+
+  it("loads nothing about the Channel's other Agents", async () => {
+    const f = await subscribed();
+    const second = await secondAgent(f);
+    await open(f, { token: f.credential });
+    await open(f, { token: second.credential });
+    await send(f, hook(f.targetId, edit("theirs")));
+    await inside(f, (object) => void object.hooks.touched.clear());
+    await send(f, hook(second.agent, edit("mine")), second.agent);
+    // The Relay looks at an Event only after the request that recorded it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await inside(f, (object) => [...object.hooks.touched.keys()])).toEqual([second.agent]);
+    expect(await paths(f)).toEqual(["theirs"]);
   });
 });
 
@@ -695,6 +726,11 @@ describe("what changes while the Organization decides", () => {
     ],
     ["the Agent goes Gone", null, (_o, s) => void s.storage.sql.exec("UPDATE agents SET presence='gone'")],
     ["the socket closes", 1000, (_o, _s, ws) => ws.close(1000, "closing")],
+    [
+      "the lease is renewed under a newer policy whose push has not arrived",
+      null,
+      (_o, _s, ws) => setLease(ws, { policyRevision: (attached(ws).managedLease as StreamLease).policyRevision + 1 }),
+    ],
   ];
   it.each(changes)("%s: no effect (close %s)", async (_label, code, change) => {
     const f = await subscribed();
@@ -1158,7 +1194,7 @@ describe("Organization.issueStreamPermit", () => {
       ["nothing", undefined],
       ["no subject", { ...good, subject: undefined }],
       ["a Person", { ...good, subject: aPerson }],
-      // A Person has no execution, so nothing here contradicts the target: only the kind refuses it.
+      // Refused twice over: by its kind, and because no credential is found for it.
       ["a Person with no target", { ...good, subject: aPerson, resource: { ...resource, targetId: undefined } }],
       ["an extra subject field", { ...good, subject: { ...subject, personId: "p" } }],
       ["a malformed generation", { ...good, subject: { ...subject, credentialGeneration: "1" } }],

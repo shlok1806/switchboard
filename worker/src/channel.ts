@@ -3334,6 +3334,8 @@ export class Channel extends DurableObject<Env> {
       this.managedHistoryAdapter?.invalidate();
       this.frameQueues?.clearAll();
       if (this.binding.state === "linked") {
+        // Command text a linked Channel took in is not for the legacy reads an unlink opens again.
+        this.recentLocal?.clear();
         new ManagedEffectProvenances(this.ctx.storage.sql).clear();
         this.directives.cancelPending();
         this.relay.cancelPending();
@@ -6028,8 +6030,11 @@ export class Channel extends DurableObject<Env> {
     const files = this.hooks.remembered(agent.id);
     try {
       this.ctx.storage.transactionSync(() => {
-        // Again: the permit's own revision may just have ended the lease.
+        // Again: the permit's own revision may just have ended the lease. And a lease renewed under a
+        // newer policy, whose push has not arrived, outdates a permit decided before that policy.
         if (!current() || permit.actor.kind !== "execution") throw new AuthorityUnavailable();
+        if (permit.policyRevision < (heldLease(ws)?.lease.policyRevision ?? Number.POSITIVE_INFINITY))
+          throw new AuthorityUnavailable();
         permits.install(permit);
         const actor = { ...permit.actor, executionId: subject.executionId, workspaceId: sender.workspace };
         const { policyRevision } = permit;

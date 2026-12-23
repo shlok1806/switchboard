@@ -567,7 +567,10 @@ export class Relay {
       .filter((id) => !liveIds.has(id))
       .map((id) => this.host.agent(id))
       .filter((agent) => agent !== null);
-    const agents = [...live, ...gone].filter((agent) => agent.id !== cause);
+    // Whoever may not hear about it is left out before anything about them is loaded.
+    const agents = [...live, ...gone].filter(
+      (agent) => agent.id !== cause && (!this.host.current || this.host.current(event.id, agent.id)),
+    );
     if (agents.length === 0) return [];
     const tasks = this.host.heldTasks();
     const recent = this.recentCode(event.seq);
