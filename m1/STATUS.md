@@ -16,13 +16,14 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
   - B4a-0 done (M1-P3-73): the Nov 29 WIP is on merged P3, and its 19 failures are fixed.
   - B4a-1 done (M1-P3-74/75): stream eligibility leases renew by non-secret reference. Lapsed or refused sockets are reclaimed. Revocation is measured reaching a live stream in under 2 s. Notes: "B4a-1".
   - B4a-2 done (M1-P3-80/81/82): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
-  - B4a-3: plan approved 2026-12-23 (`m1/p3/B4A3_PLAN.md`), in progress. B4a-4a to B4a-6: not started (below).
+  - B4a-3 built (M1-P3-84), independent review pending: an agent's `hook` is the one inbound frame open, each with its own permit, in order, within per-sender limits. Notes: "B4a-3 — inbound `hook`".
+  - B4a-4a to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: B4a-3, inbound `hook` on managed sockets
-- Plan and owner decisions: `m1/p3/B4A3_PLAN.md`. It builds the per-frame pipeline (identity, order, limits,
-  permit, recheck) and opens one frame, `hook`. Every other W01–W09 frame stays closed until its slice below.
+## Next slice: close B4a-3, then B4a-4a
+- B4a-3 (`m1/p3/B4A3_PLAN.md`) is committed and passes the full gate; its independent review is pending. Every
+  W01–W09 frame but `hook` stays closed until its slice below.
 - The sender is the socket's verified subject (`managedSubject`), never a name in the frame.
 - Owner decisions from B4a-2 that still hold (`m1/p3/B4A2_PLAN.md`): no credentials in the URL, no caller-asserted Person, and no merge into bulletin or deploy until all of P3 is complete and Pranay approves.
 - After B4a-3 (B4a-4 is split in three, owner decision D2):

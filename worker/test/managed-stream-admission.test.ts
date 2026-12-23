@@ -4,116 +4,46 @@
 // failure or a race inside one authority call. No data flows yet (B4a-3, B4a-4).
 import { env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IdentityCommand, PersonActor } from "../../shared/src/m1";
+import type { PersonActor } from "../../shared/src/m1";
 import { type GitHubApp, installGitHubApp } from "../src/github/index";
 import worker from "../src/index";
 import { SESSION_TTL_SECONDS, signNativeSession, signSession } from "../src/session";
-import type { LeaseSubject, StreamLease } from "../src/stream-lease";
+import type { StreamLease } from "../src/stream-lease";
 import { bearer, OTHER_REPO, streamQuery, url } from "./client";
 import { M1_ORIGIN, M1_SECRET, nativeFetch, nativeIdentity } from "./m1-helpers";
 import { denyB2 } from "./managed-b2a-cases";
 import { queryExecutionFixture } from "./managed-query-cases";
+import {
+  type Ask,
+  ask,
+  attached,
+  clients,
+  closeClients,
+  command,
+  type Fixture,
+  type Inside,
+  inside,
+  open,
+  openSockets,
+  subscribed,
+  until,
+} from "./managed-stream-cases";
 
-const SUBSCRIBE = [
-  "workspace.read",
-  "task.read",
-  "channel.history.read",
-  "channel.update.read",
-  "agent.view",
-  "channel.update.write",
-  "channel.subscribe",
-];
-type Fixture = Awaited<ReturnType<typeof queryExecutionFixture>>;
-type Attachment = { managedLease?: StreamLease; managedSubject?: LeaseSubject; managedChannel?: string };
-/** What the tests reach inside the Channel for: its alarm, its jobs and its environment. */
-type Inside = {
-  alarm(): Promise<void>;
-  env: Env;
-  alarms: { arm(): Promise<void> };
-  tasks: { alarm(): Promise<void> };
-  prepareBinding(workspace: string, operation: string, generation: number, unlink: boolean): boolean;
-  invalidateManagedPolicy(workspace: string, revision: number): unknown;
-};
-
-const clients: WebSocket[] = [];
 beforeEach(reset);
 afterEach(() => {
   // Every socket closes before the next reset.
-  for (const ws of clients.splice(0)) {
-    try {
-      ws.close(1000, "test over");
-    } catch {
-      // Already closed.
-    }
-  }
+  closeClients();
   installGitHubApp(null);
   vi.restoreAllMocks();
 });
 
-async function command(f: Fixture, c: IdentityCommand) {
-  const result = await f.org.mutateIdentity({
-    actor: f.actor,
-    command: c,
-    key: crypto.randomUUID(),
-    requestId: "stream-admission",
-    expectedRevision: (await f.org.metadata(f.actor))?.policyRevision,
-  });
-  if (!result.ok) throw new Error(`fixture command ${c.kind} denied: ${result.reason}`);
-  return result;
-}
-
-async function subscribed(): Promise<Fixture> {
-  const f = await queryExecutionFixture();
-  await command(f, { kind: "identity.policy", actions: SUBSCRIBE });
-  await command(f, { kind: "identity.policy", workspaceId: f.workspaceId, actions: SUBSCRIBE });
-  await command(f, {
-    kind: "grant.put",
-    principalId: f.principalId,
-    workspaceId: f.workspaceId,
-    actions: SUBSCRIBE,
-    constraints: {},
-    expiresAt: Date.now() + 600_000,
-  });
-  return f;
-}
-
-interface Ask {
-  token?: string;
-  headers?: Record<string, string>;
-  query?: string;
-}
-const ask = (f: Fixture, { token, headers = {}, query = "" }: Ask = {}) =>
-  nativeFetch(`/r/${f.repo}/api/stream${query}`, token, { headers: { Upgrade: "websocket", ...headers } });
 const cookie = (token: string, origin: string | null = M1_ORIGIN) => ({
   Cookie: `other=1; sb_session=${token}`,
   ...(origin === null ? {} : { Origin: origin }),
 });
 
-/** An admitted socket as its client sees it. */
-async function open(f: Fixture, input: Ask) {
-  const response = await ask(f, input);
-  expect(response.status).toBe(101);
-  const ws = response.webSocket;
-  if (!ws) throw new Error("no socket");
-  const messages: unknown[] = [];
-  let closed: { code: number; at: number } | null = null;
-  ws.addEventListener("message", (event) => messages.push(event.data));
-  ws.addEventListener("close", (event) => {
-    closed = { code: event.code, at: Date.now() };
-  });
-  ws.accept();
-  clients.push(ws);
-  return { ws, messages, closed: () => closed as { code: number; at: number } | null };
-}
-
-const inside = <T>(f: Fixture, work: (object: Inside, state: DurableObjectState) => T | Promise<T>) =>
-  runInDurableObject(f.channel, (object, state) => work(object as unknown as Inside, state));
 const leaseRow = (state: DurableObjectState) =>
   state.storage.sql.exec<{ at: number }>("SELECT at FROM alarm_deadlines WHERE job='stream-leases'").toArray()[0]?.at;
-const openSockets = (state: DurableObjectState) =>
-  state.getWebSockets().filter((ws) => ws.readyState === WebSocket.READY_STATE_OPEN);
-const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Attachment;
-
 /** The sockets, leases, schedule and stored effects a refusal must leave alone. */
 const snapshot = (f: Fixture) =>
   inside(f, (_object, state) => ({
@@ -136,14 +66,6 @@ async function expectRefused(f: Fixture, input: Ask, status: number) {
   expect(response.webSocket ?? null).toBeNull();
   if (status === 404) expect(JSON.parse(text)).toEqual({ ok: false, reason: "resource_denied" });
   expect(await snapshot(f)).toEqual(before);
-}
-
-async function until(what: string, done: () => boolean | Promise<boolean>, ms: number) {
-  const start = Date.now();
-  while (!(await done())) {
-    if (Date.now() - start > ms) throw new Error(`timed out waiting: ${what}`);
-    await new Promise((r) => setTimeout(r, 25));
-  }
 }
 
 type Org = ReturnType<typeof env.ORGANIZATION.getByName>;

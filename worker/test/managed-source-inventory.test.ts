@@ -14,6 +14,8 @@ import hosts_source from "../src/hosts.ts?raw";
 import hosts_api from "../src/hosts-api.ts?raw";
 import index from "../src/index.ts?raw";
 import librarian_api from "../src/librarian-api.ts?raw";
+import { INBOUND_FRAMES } from "../src/managed-frames";
+import managed_frames from "../src/managed-frames.ts?raw";
 import brief from "../src/mcp/brief.ts?raw";
 import costs from "../src/mcp/costs.ts?raw";
 import github from "../src/mcp/github.ts?raw";
@@ -61,6 +63,7 @@ function discover() {
     directives_source,
     tasks_source,
     branches_source,
+    managed_frames,
   ])
     for (const match of source.matchAll(/\btype\s*(?:!==|===|:)\s*["']([^"']+)["']/g)) found.add(`frame:${match[1]}`);
   for (const source of [tools, brief, github, costs])
@@ -75,6 +78,16 @@ describe("source-discovered managed entry-point inventory", () => {
       expect(classification[0]).toMatch(/^[HCWMJN]\d+$/);
       expect(classification[1].length).toBeGreaterThan(0);
     }
+  });
+  it("opens every inbound frame type on linked Channels, or names the slice that will", () => {
+    // The Channel lists the types it reads as one run of `type !== "..." &&`.
+    const read = /if \(\s*((?:type !== "[^"]+"(?:\s*&&\s*)?){2,})\s*\)/.exec(channel)?.[1] ?? "";
+    const types = [...read.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    expect(types.length).toBeGreaterThan(15);
+    expect(Object.keys(INBOUND_FRAMES).sort()).toEqual(types.sort());
+    for (const [type, status] of Object.entries(INBOUND_FRAMES))
+      expect(status, type).toMatch(/^(open|B4a-(4[abc]|5))$/);
+    expect(Object.entries(INBOUND_FRAMES).filter(([, status]) => status === "open")).toEqual([["hook", "open"]]);
   });
   it("discovers additions to the actual MCP tool dispatch list", () => {
     const exported = /export const TOOLS[^=]*=\s*\[([^\]]+)\]/.exec(tools)?.[1];

@@ -11,6 +11,7 @@ import {
 import { managedBriefConstituent, managedConnectorConstituents } from "./managed-connectors";
 import { dispatchManagedEffect } from "./managed-effect-dispatch";
 import { ManagedEffectProvenances } from "./managed-effect-provenance";
+import { FrameLimits, FrameQueues, type ManagedFrame, parseManagedFrame } from "./managed-frames";
 import { managedGitHubRead } from "./managed-github";
 import { managedHistoryQuery, managedStoredEvent, managedStoredWindow } from "./managed-history";
 import { extendedHistory, HistoryCursors } from "./managed-history-selectors";
@@ -201,6 +202,7 @@ import {
   authorityRequest,
   LocalMutationPermits,
   type MutationPermit,
+  type PermitBinding,
   resourceKey,
 } from "./policy-permits";
 import { ProxyCapture } from "./proxy-capture";
@@ -579,6 +581,10 @@ export class Channel extends DurableObject<Env> {
   private historyIndexesDay = utcDay();
 
   private managedRegistration: Promise<void> = Promise.resolve();
+
+  /** Frames from admitted managed sockets (B4a-3): how many each sender may send, and their order. */
+  private readonly frameLimits = new FrameLimits();
+  private readonly frameQueues = new FrameQueues<WebSocket>((ws, frame) => this.#managedFrame(ws, frame));
 
   private binding!: {
     version: number;
@@ -1228,6 +1234,7 @@ export class Channel extends DurableObject<Env> {
 
   /** Ends a managed socket whose eligibility is over. */
   #reclaimManaged(ws: WebSocket): void {
+    this.frameQueues.clear(ws);
     // Drop the lease first: a reclaimed socket is never renewed or reclaimed again.
     note(ws, {
       managedLease: undefined,
@@ -1265,6 +1272,7 @@ export class Channel extends DurableObject<Env> {
     permits.observeRevision(workspace, revision);
     new ManagedEffectProvenances(this.ctx.storage.sql).clear();
     this.managedHistoryAdapter?.invalidate();
+    this.frameQueues?.clearAll();
     this.directives?.cancelPending?.();
     this.relay?.cancelPending?.();
     for (const read of this.transcriptReads.values()) read.answer("");
@@ -3324,6 +3332,7 @@ export class Channel extends DurableObject<Env> {
     });
     if (accepted) {
       this.managedHistoryAdapter?.invalidate();
+      this.frameQueues?.clearAll();
       if (this.binding.state === "linked") {
         new ManagedEffectProvenances(this.ctx.storage.sql).clear();
         this.directives.cancelPending();
@@ -3396,6 +3405,7 @@ export class Channel extends DurableObject<Env> {
     });
     if (accepted) {
       this.managedHistoryAdapter?.invalidate();
+      this.frameQueues?.clearAll();
       this.binding = accepted;
     }
     return accepted !== false;
@@ -5554,9 +5564,9 @@ export class Channel extends DurableObject<Env> {
    * header), never from the query, a header naming someone, or a frame. The Organization decides
    * `channel.subscribe`, and the socket holds the lease it issued, which the alarm renews.
    *
-   * This is eligibility only. No frame is accepted from the socket and none is sent to it yet
-   * (B4a-3, B4a-4): it gets no backlog or roster, its Person does not join, and its attachment
-   * names no Agent, which would start Directive delivery.
+   * This is eligibility only. Each frame from the socket gets its own decision (`#managedFrame`),
+   * and none is sent to it yet (B4a-4a): it gets no backlog or roster, its Person does not join,
+   * and its attachment names no Agent, which would start Directive delivery.
    */
   async #admitManagedStream(request: Request, url: URL, repo: string): Promise<Response> {
     const denied = () => managedError(404, "resource_denied");
@@ -5720,14 +5730,20 @@ export class Channel extends DurableObject<Env> {
    * whether it typed an Interrupt or Directive, and its Wakes. Clients do everything else
    * over HTTP.
    */
-  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    // An admitted managed socket: no frame of its is read until each has its own check (B4a-3).
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> | undefined {
+    // An admitted managed socket: each frame has its own checks and permit (B4a-3), and nothing below runs.
     if (this.binding.state === "linked" && this.binding.workspace !== null) {
       const held = heldLease(ws);
       if (held !== undefined) {
         const floor = new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(this.binding.workspace);
-        if (!streamLeaseCurrent(held.lease, this.binding, floor)) this.#reclaimManaged(ws);
-        return;
+        if (!streamLeaseCurrent(held.lease, this.binding, floor)) {
+          this.#reclaimManaged(ws);
+          return;
+        }
+        // Its sender pays for every frame, before it is read.
+        if (!this.frameLimits.takeSender(held.subject)) return;
+        const frame = parseManagedFrame(message);
+        return frame === null ? undefined : this.frameQueues.push(ws, frame);
       }
     }
     // No transition has ever occurred at generation zero. Missing tags remain
@@ -5927,6 +5943,127 @@ export class Channel extends DurableObject<Env> {
   }
 
   /**
+   * Who sent `frame`, or null when it may have no effect now. The sender is the socket's verified
+   * subject: an execution with one active local Agent, on that Agent's own socket. The frame only
+   * has to agree. With `before`, an earlier answer, everything must still be as it was then; a
+   * renewed lease is fine. A lapsed lease ends the socket.
+   */
+  #frameSender(ws: WebSocket, frame: ManagedFrame, before?: FrameSender): FrameSender | null {
+    const held = heldLease(ws);
+    if (held === undefined || ws.readyState !== WebSocket.READY_STATE_OPEN) return null;
+    const { workspace, operation, generation } = this.binding;
+    const organizationId = workspace ? workspaceParent(workspace) : null;
+    if (!this.bindingCurrent(held.lease.generation, true) || !workspace || !operation || !organizationId) return null;
+    const floor = new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(workspace);
+    if (!streamLeaseCurrent(held.lease, this.binding, floor)) {
+      this.#reclaimManaged(ws);
+      return null;
+    }
+    const { subject, channel } = held;
+    if (subject.kind !== "execution") return null;
+    const agent = this.#admittedAgent(subject.executionId);
+    if (agent === null || !this.registeredExecutionActive(agent.id, subject.executionId)) return null;
+    const [person, tag] = this.socketIdentityTags(ws);
+    if (person !== agent.person || tag !== agentTag(agent.id) || frame.agent !== agent.id) return null;
+    if (
+      before !== undefined &&
+      (before.operation !== operation ||
+        before.workspace !== workspace ||
+        before.generation !== generation ||
+        before.agent.id !== agent.id ||
+        before.subject.executionId !== subject.executionId)
+    )
+      return null;
+    return { agent, subject, organizationId, workspace, operation, generation, channel };
+  }
+
+  /**
+   * Runs one frame of a managed socket: check the sender, ask the Organization for a permit for
+   * this frame alone, check again, then commit it all in one transaction. A frame that is refused
+   * at any point has no effect, not even a sign of life, and gets no answer (acks are B4a-4a).
+   * Never rejects.
+   */
+  async #managedFrame(ws: WebSocket, frame: ManagedFrame): Promise<void> {
+    try {
+      const sender = this.#frameSender(ws, frame);
+      // The shared budget last: only a hook about to ask for a permit may spend it.
+      if (sender === null || !this.frameLimits.takeChannel()) return;
+      const org = this.env.ORGANIZATION.getByName(sender.organizationId);
+      const request = {
+        action: "channel.update.write",
+        resource: {
+          kind: "workspace" as const,
+          organizationId: sender.organizationId,
+          id: sender.workspace,
+          channel: sender.channel,
+          targetId: sender.subject.executionId,
+          operation: "frame.hook",
+        },
+        generation: sender.generation,
+        requestId: crypto.randomUUID(),
+      };
+      const issued = await authorityRequest(
+        async () => await org.issueStreamPermit({ ...request, subject: sender.subject }),
+      );
+      if (issued.ok) this.#commitFrame(ws, frame, sender, request, issued.value);
+    } catch {
+      // Refused, or the authority or local storage is unavailable: the frame has no effect.
+    }
+  }
+
+  /** The synchronous end of `#managedFrame`. Throws, with memory as it was, when the frame may not commit. */
+  #commitFrame(
+    ws: WebSocket,
+    frame: ManagedFrame,
+    sender: FrameSender,
+    request: Omit<PermitBinding, "actor" | "policyRevision">,
+    permit: MutationPermit,
+  ): void {
+    const current = () => this.#frameSender(ws, frame, sender) !== null;
+    if (!current()) return;
+    const permits = new LocalMutationPermits(this.ctx.storage.sql);
+    permits.observeRevision(sender.workspace, permit.policyRevision);
+    const { agent, subject } = sender;
+    const recentLocal = new Map(this.recentLocal);
+    const files = this.hooks.remembered(agent.id);
+    try {
+      this.ctx.storage.transactionSync(() => {
+        // Again: the permit's own revision may just have ended the lease.
+        if (!current() || permit.actor.kind !== "execution") throw new AuthorityUnavailable();
+        permits.install(permit);
+        const actor = { ...permit.actor, executionId: subject.executionId, workspaceId: sender.workspace };
+        const { policyRevision } = permit;
+        if (!permits.consume(permit.id, { ...request, actor, policyRevision })) throw new AuthorityUnavailable();
+        const { action, resource, requestId } = request;
+        const outcome = (outcome: string) =>
+          appendManagedOutcome(this.ctx.storage.sql, "managed_outcome_outbox", permit.id, {
+            requestId,
+            actor,
+            action,
+            resource,
+            policyRevision,
+            outcome,
+          });
+        // Reserves room for the evidence before anything is recorded.
+        outcome("pending_commit");
+        this.hooks.record(agent.id, frame.events);
+        outcome("committed");
+        this.#queueManagedOutcomes();
+      });
+    } catch (error) {
+      // SQL rolled back; memory does not by itself. (`lastSeq` only has to grow.)
+      this.recentLocal.clear();
+      for (const [id, event] of recentLocal) this.recentLocal.set(id, event);
+      this.hooks.restore(agent.id, files);
+      throw error;
+    }
+    this.ctx.waitUntil(this.alarms.arm());
+    // A sign of life changes the roster's memory and every attachment of the Agent, which no
+    // rollback undoes: so it counts only once the frame is committed.
+    this.agents.touch(agent.person, agent.id);
+  }
+
+  /**
    * Sends an Interrupt to the wrapper of Agent `id`: the socket that most recently
    * said it belongs to that wrapper. False when there is none.
    */
@@ -6078,6 +6215,7 @@ export class Channel extends DurableObject<Env> {
     } catch {
       // Already closed.
     }
+    this.frameQueues?.clear(ws);
     if (this.binding.state === "linked") this.managedHistoryAdapter?.disconnect(ws);
     const [person, tag] = this.socketIdentityTags(ws);
     if (person !== undefined && tag?.startsWith(HOST_TAG)) {
@@ -6264,7 +6402,12 @@ export class Channel extends DurableObject<Env> {
     const at = new Date().toISOString();
     let recorded: ChannelEvent;
     if (isLocalEvent(event)) {
-      if (this.recentLocal.has(id) || this.eventsById([id]).length > 0) return null;
+      // Only whether the ID is taken: the Event itself needs its own read check on a linked Channel.
+      if (
+        this.recentLocal.has(id) ||
+        this.ctx.storage.sql.exec("SELECT 1 FROM events WHERE id = ?", id).toArray().length > 0
+      )
+        return null;
       recorded = JSON.parse(
         JSON.stringify({
           id,
@@ -6449,6 +6592,17 @@ interface SocketNotes {
   managedChannel?: string;
   /** The deadline of a held lease the authority would not extend: reclaimed then, not renewed. */
   managedCapped?: number;
+}
+
+/** Who sent a managed frame, and the link it came over (`Channel.#frameSender`). */
+interface FrameSender {
+  agent: Agent;
+  subject: Extract<LeaseSubject, { kind: "execution" }>;
+  organizationId: string;
+  workspace: string;
+  operation: string;
+  generation: number;
+  channel: string;
 }
 
 /** The lease a managed socket holds, or undefined for every legacy or unadmitted socket. */

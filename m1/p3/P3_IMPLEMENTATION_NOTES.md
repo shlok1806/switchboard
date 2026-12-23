@@ -2759,3 +2759,62 @@ Pranay approved the B4a-3 plan (`m1/p3/B4A3_PLAN.md`) with these decisions and c
 - **Change 1, rate limits:** every frame, junk included, spends only its sender's own bucket (execution ID, or Person ID). The shared Channel bucket is spent only once a hook has passed every local check, just before its permit is requested.
 - **Change 2, rollback:** `touchAgent` changes the roster's memory and the socket attachment, not only SQL. A frame that is refused or rolled back leaves no sign of life.
 - **Change 3, requirement for B4a-4a.** Each hook frame adds two Organization audit rows (`permit_issued` and the exported outcome), kept 90 days. `Organization.cleanup()` deletes at most 100 audit rows per run, and runs with a mutation, an integration permit or the daily alarm. The Dashboard audit page loads 10 pages of 100, oldest first, so it shows only the oldest 1,000 records. B4a-4a must make cleanup keep up, show the newest records first, and keep admin decisions easy to find among frame records.
+
+### B4a-3 — inbound `hook` on managed sockets
+
+Plan: `m1/p3/B4A3_PLAN.md`; owner decisions above. An admitted agent's socket may send one frame, `hook`. Every other frame, and every frame of a Person, has no effect, no answer and no sign of life. Nothing is sent to a managed socket yet.
+
+**One frame** (`Channel.webSocketMessage`, `#managedFrame`, `#frameSender`, `#commitFrame`).
+1. The lease must be current, or the socket closes with 4403. Then the frame's sender pays one token, before the frame is read.
+2. `parseManagedFrame` returns a checked `hook` or null. Binary, more than 131,072 characters, not JSON, unknown, deferred or malformed is null.
+3. The socket's queue runs one frame at a time. At most 8 frames and 262,144 characters wait behind it, and the newest is dropped past that.
+4. The sender is the socket's execution subject: one active local registration, an Agent that is not Gone, and that Agent's own socket. The frame's `agent` only has to agree.
+5. The Channel bucket pays one token, and `Organization.issueStreamPermit` is asked for a permit for this frame alone (2 s limit).
+6. After the reply, step 4 is repeated against the lease held now. Binding operation, Workspace and generation must be as they were. The permit's revision is recorded, which can itself end the lease (4403).
+7. One synchronous transaction checks again, installs and consumes the permit, writes the outcome and records the Events. The sign of life follows it.
+
+**Limits** (owner change 1). Per sender: burst 20, then 60 a minute, keyed by execution ID or Person ID over all its sockets. Per Channel: burst 100, then 600 a minute, spent only at step 5. Both are in memory, so hibernation refills them.
+
+**Rollback** (owner change 2). `touchAgent` runs only after the transaction has committed, so a refused or rolled back frame never touches the roster's memory, an attachment or `last_seen_at`. If the transaction throws, `recentLocal` and the Agent's touched files go back to what they were.
+
+**Organization.** `issueStreamPermit` (O22) is an allowlist: an execution subject, `channel.update.write` on `frame.hook`, itself as the target. It verifies the credential reference as lease renewal does, then decides and mints in one transaction. `issueMutationPermit` and it share `#mintPermit`, unchanged in behaviour. Each call also deletes up to 100 expired permits.
+
+**What the code required** (the plan's five findings).
+1. A socket holds no secret, so it could not ask for a permit: hence `issueStreamPermit`.
+2. `insert()` checked duplicates with `eventsById()`, which throws on a linked Channel. It now asks only whether the ID is stored. `eventsById` keeps its gate.
+3. A rollback left memory wrong: see Rollback.
+4. Expired permits piled up: see Organization.
+5. The managed CLI opens no stream at all (`follow()` refuses), so nobody meets the missing acks.
+
+**Rules the later slices inherit.**
+- `interrupt.attach` may only set a separate "ready" flag. The target comes from the lease subject, never from the frame.
+- `terminal.watch` never grants input. Each `terminal.input` needs its own decision and permit (DD-1).
+- An ack may return only the sender's own Events. `HookCapture.record` takes a `known` lookup for this: the legacy path passes `recorded`, and the managed path passes none.
+- `directive.ack` counts only for a Directive that was sent to that execution.
+- The CLI must not stream to linked Channels before W18 acks are open and the audit volume is settled (both B4a-4a).
+- A new inbound type must be added to `INBOUND_FRAMES`, or `managed-source-inventory.test.ts` fails.
+
+**Tests.** New `worker/test/managed-stream-frames.test.ts`, 66 cases, and one inventory case. The helpers it shares with `managed-stream-admission.test.ts` moved to `managed-stream-cases.ts` with no assertion changed.
+
+**Mutations.** 47, each in a scratch copy beside an unmutated control that passed. 46 fail a test:
+- Recheck after the permit: lease, binding, active execution, any execution, socket, and all of it.
+- Sender: the frame's Agent not compared, the Agent taken from the frame, the socket's tag not compared.
+- Permit: not consumed, one for two frames, its revision not observed.
+- `issueStreamPermit`: operation, target, action, subject shape, credential generation, execution against credential, no pruning.
+- Order: frames side by side, no bound on frames or on text, the queue kept after a reclaim, a policy push, a binding change and a close.
+- Limits: no sender limit, no Channel limit, size or payment checked after parsing, busy senders forgotten.
+- Closed frames: a `hook.ack` sent, `interrupt.attach` naming the Agent, `directive.ack` let through.
+- Rollback: `recentLocal` or touched files kept, touched files forgotten instead of restored.
+- `insert()`: the gated lookup restored, no lookup at all.
+- Owner change 1: the Channel bucket spent on arrival, spent before the checks, one bucket for all senders.
+- Owner change 2: the sign of life first in the transaction, last in it, before the permit, and never.
+
+The 47th drops the subject-kind check in `issueStreamPermit`. No test can fail, because a Person's subject may not carry a credential ID and the credential lookup then refuses it. The type checker rejects that mutation, so the gate still catches it.
+
+**Differences from the plan.**
+- A rollback restores the Agent's touched files instead of forgetting them. Edit counts after a file's first edit live only in memory (ADR 0037), so forgetting would lose earlier frames' counts.
+- A rollback restores all of `recentLocal`, not only this frame's IDs, because recording can also push the oldest ones out.
+- The sign of life happens after the commit instead of being undone. There is then nothing to undo on several sockets' attachments.
+- Past 1,000 known senders, those whose bucket is full again are forgotten. The plan set no bound on that map.
+
+**Gate** (`~/code/m1-logs/B4a-3/`). Every command exits 0. Worker 2550 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 259/259 and build (unchanged, so no screenshots). D5: only `managed-registration.test.ts` (R16) differs from bulletin.

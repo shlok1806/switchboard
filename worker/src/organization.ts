@@ -2954,13 +2954,6 @@ export class Organization extends DurableObject<Env> {
       if (!result.ok) return result;
       const { actor, deadline } = result.value;
       const revision = result.policyRevision;
-      const now = Date.now();
-      const deny = (reason: string): NativeResult<MutationPermit> => ({
-        ok: false,
-        status: 403,
-        reason,
-        policyRevision: revision,
-      });
       // These foundations cover Channel local commits; lifecycle/admin writes stay in their existing Org transactions.
       if (
         ![
@@ -2981,42 +2974,115 @@ export class Organization extends DurableObject<Env> {
               input.resource.targetId === actor.personId))
         )
       )
-        return deny("unsupported_permit_action");
-      if (deadline <= now) return deny("permit_expired");
-      const permit: MutationPermit = {
-        id: crypto.randomUUID(),
-        actor,
+        return { ok: false, status: 403, reason: "unsupported_permit_action", policyRevision: revision };
+      return this.#mintPermit(input, actor, deadline, revision);
+    });
+  }
+
+  /**
+   * B4a-3: a permit for one frame of an admitted agent's stream. A socket holds no secret, only
+   * the reference that renews its lease, so this verifies that reference as renewal does and
+   * then decides the frame's own action on current authority. It is an allowlist: only an
+   * execution, only `hook` (`channel.update.write` on `frame.hook`), and only itself as the
+   * target. Later slices add their frames here. The permit is for one use, like any other.
+   */
+  async issueStreamPermit(input: {
+    subject: LeaseSubject;
+    action: string;
+    resource: PolicyResource;
+    generation: number;
+    requestId: string;
+  }): Promise<NativeResult<MutationPermit>> {
+    const denied = { ok: false as const, status: 403 as const, reason: "stream_permit_denied", policyRevision: 0 };
+    if (
+      !input ||
+      !leaseSubject(input.subject) ||
+      input.subject.kind !== "execution" ||
+      input.action !== "channel.update.write" ||
+      !input.resource ||
+      input.resource.operation !== "frame.hook" ||
+      input.resource.targetId !== input.subject.executionId
+    )
+      return denied;
+    const { executionId, credentialId, credentialGeneration } = input.subject;
+    const verified = await this.#verifyCredentialReference(
+      this.load()?.organization.id ?? "",
+      credentialId,
+      credentialGeneration,
+    );
+    if (!verified || verified.executionId !== executionId) return denied;
+    return this.ctx.storage.transactionSync(() => {
+      // Frames mint far more permits than the periodic cleanup removes, so each takes its share out.
+      this.#pruneExpiredPermits(Date.now());
+      const decided = {
         action: input.action,
         resource: input.resource,
-        requestId: input.requestId,
         generation: input.generation,
-        policyRevision: revision,
-        issuedAt: now,
-        expiresAt: deadline,
+        requestId: input.requestId,
+        // No secret is presented: `verified` is the actor, found by reference.
+        actor: { token: "" },
       };
-      // Resource serialization is deliberately bounded to known identifiers, not arbitrary request content.
-      if (resourceKey(input.resource).length > 2000) return deny("invalid_resource");
-      this.ctx.storage.sql.exec(
-        "INSERT INTO mutation_permits VALUES(?,?,?,?)",
-        permit.id,
-        revision,
-        deadline,
-        JSON.stringify(permit),
-      );
-      this.audit(
-        actor,
-        input.action,
-        input.resource,
-        true,
-        "permit_issued",
-        revision,
-        input.requestId,
-        undefined,
-        undefined,
-        permit.id,
-      );
-      return { ok: true, value: permit, policyRevision: revision };
+      const result = this.channelDecision(decided, verified, 2000, credentialId);
+      if (!result.ok) return result;
+      return this.#mintPermit(decided, result.value.actor, result.value.deadline, result.policyRevision);
     });
+  }
+
+  /** Writes a decided permit and its audit record. Caller holds the transaction the decision was made in. */
+  #mintPermit(
+    input: ChannelAuthorization,
+    actor: MutationPermit["actor"],
+    deadline: number,
+    revision: number,
+  ): NativeResult<MutationPermit> {
+    const now = Date.now();
+    const deny = (reason: string): NativeResult<MutationPermit> => ({
+      ok: false,
+      status: 403,
+      reason,
+      policyRevision: revision,
+    });
+    if (deadline <= now) return deny("permit_expired");
+    const permit: MutationPermit = {
+      id: crypto.randomUUID(),
+      actor,
+      action: input.action,
+      resource: input.resource,
+      requestId: input.requestId,
+      generation: input.generation,
+      policyRevision: revision,
+      issuedAt: now,
+      expiresAt: deadline,
+    };
+    // Resource serialization is deliberately bounded to known identifiers, not arbitrary request content.
+    if (resourceKey(input.resource).length > 2000) return deny("invalid_resource");
+    this.ctx.storage.sql.exec(
+      "INSERT INTO mutation_permits VALUES(?,?,?,?)",
+      permit.id,
+      revision,
+      deadline,
+      JSON.stringify(permit),
+    );
+    this.audit(
+      actor,
+      input.action,
+      input.resource,
+      true,
+      "permit_issued",
+      revision,
+      input.requestId,
+      undefined,
+      undefined,
+      permit.id,
+    );
+    return { ok: true, value: permit, policyRevision: revision };
+  }
+
+  #pruneExpiredPermits(now: number): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM mutation_permits WHERE id IN (SELECT id FROM mutation_permits WHERE expires<=? LIMIT 100)",
+      now,
+    );
   }
   /** Internal audit sink. Historical outcomes confer no present content or mutation authority. */
   recordChannelOutcomes(batch: import("./managed-outcomes").ManagedOutcome[]): string[] {
@@ -3263,10 +3329,7 @@ export class Organization extends DurableObject<Env> {
   }
   private cleanup() {
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      "DELETE FROM mutation_permits WHERE id IN (SELECT id FROM mutation_permits WHERE expires<=? LIMIT 100)",
-      now,
-    );
+    this.#pruneExpiredPermits(now);
     this.ctx.storage.sql.exec(
       "DELETE FROM redemption_codes WHERE digest IN (SELECT digest FROM redemption_codes WHERE retain_until<=? LIMIT 100)",
       now,

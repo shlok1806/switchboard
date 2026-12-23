@@ -137,7 +137,8 @@ function parsePayload(type: HookEventType, raw: Record<string, unknown>): Parsed
   }
 }
 
-function parseEvents(raw: unknown): Parsed<HookEvent[]> {
+/** Checks a message's Events and cuts their text to size. One bad Event refuses them all. */
+export function parseHookEvents(raw: unknown): Parsed<HookEvent[]> {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_HOOK_EVENTS_PER_MESSAGE) {
     return { ok: false, reason: `"events" must hold 1 to ${MAX_HOOK_EVENTS_PER_MESSAGE} Events.` };
   }
@@ -188,37 +189,58 @@ export class HookCapture {
     const agent = message.agent;
     if (typeof agent !== "string" || agent.split("/").length !== 3) return refuse('"agent" must be an Agent ID.');
     if (agent !== socketAgent) return refuse(`Only Agent ${agent}'s own token may send its Events.`);
-    const parsed = parseEvents(message.events);
+    const parsed = parseHookEvents(message.events);
     if (!parsed.ok) return refuse(parsed.reason);
     const allowed = this.host.touchAgent(person, agent as AgentId);
     if (!allowed.ok) return refuse(allowed.reason);
 
-    // What the Agent did is about the Task it works on as the Events arrive (#56).
-    const task = this.host.currentTask(agent as AgentId);
-    const recorded: string[] = [];
     // As recorded, so the wrapper keeps them in its machine's local store (ADR 0037).
+    const events = this.record(agent as AgentId, parsed.value, (id) => this.host.recorded(id));
+    return { type: "hook.ack", recorded: parsed.value.map((event) => event.id), events };
+  }
+
+  /**
+   * Records checked Events of Agent `agent` and gives them as recorded. One the Channel
+   * already had is looked up with `known`; a linked Channel passes none, since that ID may be
+   * another Agent's Event. Synchronous, so it can run inside a transaction: one that rolls
+   * back must then `restore` what `remembered` gave before.
+   */
+  record(
+    agent: AgentId,
+    parsed: readonly HookEvent[],
+    known: (id: string) => ChannelEvent | null = () => null,
+  ): ChannelEvent[] {
+    // What the Agent did is about the Task it works on as the Events arrive (#56).
+    const task = this.host.currentTask(agent);
     const events: ChannelEvent[] = [];
-    for (const event of parsed.value) {
+    for (const event of parsed) {
       // A session starts and ends once (#54): the wrapper records both, with what these said.
       // An older wrapper still sends them: acknowledged, not recorded twice.
-      if (event.type === "session.start" || event.type === "session.end") {
-        recorded.push(event.id);
-        continue;
-      }
+      if (event.type === "session.start" || event.type === "session.end") continue;
       const stored = this.host.appendOnce(event.id, {
         type: event.type,
-        actor: { kind: "agent", agentId: agent as AgentId },
+        actor: { kind: "agent", agentId: agent },
         capture: "hook",
         ...(task === null ? {} : { task }),
         payload: event.payload,
       } as Parameters<HookCaptureHost["appendOnce"]>[1]);
       if (stored?.type === "file.edit") this.touch(stored.actor, stored);
       // Null means the Channel already had it: recorded either way.
-      recorded.push(event.id);
-      const kept = stored ?? this.host.recorded(event.id);
+      const kept = stored ?? known(event.id);
       if (kept !== null) events.push(kept);
     }
-    return { type: "hook.ack", recorded, events };
+    return events;
+  }
+
+  /** What memory holds of Agent `id`'s files, for `restore`. */
+  remembered(id: AgentId): TouchedFile[] | undefined {
+    return this.touched.get(id);
+  }
+
+  /** Puts back what `remembered` gave, after a rollback: edit counts live only in memory (ADR 0037). */
+  restore(id: AgentId, files: TouchedFile[] | undefined): void {
+    if (files === undefined) this.touched.delete(id);
+    else this.touched.set(id, files);
   }
 
   /** Forgets Agent `id`'s files kept in memory: retention is deleting its rows (ADR 0031). */
