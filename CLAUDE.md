@@ -8,6 +8,8 @@ sections of `m1/p3/P3_IMPLEMENTATION_NOTES.md` it points to, not the whole file.
 ## Branches (never break these)
 - Never commit to, push to or merge into `main`. A hook in `.claude/settings.json` blocks
   pushes to `main`. `bulletin` is the integration branch; work happens on feature branches.
+- `bulletin` stays separate from `main` until it is publishable after rigorous testing. Nothing of
+  ours goes to `main`, and `main` is pulled into `bulletin` only when Pranay asks.
 - Push only `bulletin` and `bot/m1-*` feature branches. No force pushes, no PRs, no deploys,
   no production data. Pushes use the gh account `pranaykarpuram`.
 - P3_NO_MERGE: never merge Package 3 (`bot/m1-p3-*`) into `bulletin` without Pranay's approval.
