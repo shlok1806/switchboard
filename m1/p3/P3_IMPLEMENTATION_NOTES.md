@@ -2696,7 +2696,7 @@ Pranay ruled, with the B4a-2 plan (`m1/p3/B4A2_PLAN.md`), that the native `conne
 - **Scope:** that one expectation only. The agent-credential 200 cases in the same test stay. The file is P3-added, not a D5 baseline file.
 - **Later:** B4b needs its own verified Person path for MCP connectors, never a caller-supplied Person ID.
 
-### B4a-2 — authenticated managed admission and B1R-1 (M1-P3-80, review fixes M1-P3-81)
+### B4a-2 — authenticated managed admission and B1R-1 (M1-P3-80, review fixes M1-P3-81/82)
 
 Plan: `m1/p3/B4A2_PLAN.md`. A linked Channel admits a WebSocket for a verified Person or agent. The socket holds a renewing eligibility lease and closes with 4403 when eligibility ends. No data flows yet: inbound frames are B4a-3 and outbound frames are B4a-4.
 
@@ -2717,11 +2717,11 @@ Plan: `m1/p3/B4A2_PLAN.md`. A linked Channel admits a WebSocket for a verified P
 
 **B1R-1 closed.** `prepareManagedQuery` accepts only `{ token }`, and `credentialExpiresAt` is gone from its request. R23 changed the one expectation it named.
 
-**Tests.** New `worker/test/managed-stream-admission.test.ts`, 79 cases, plus seven more refused inputs in `managed-query.test.ts`. All 19 mutations were caught, each in a scratch copy beside an unmutated control that passed:
+**Tests.** New `worker/test/managed-stream-admission.test.ts`, 80 cases, plus seven more refused inputs in `managed-query.test.ts`. All 20 mutations were caught, each in a scratch copy beside an unmutated control that passed:
 - Admission: no scheduling call, no `Origin` check, no fence before accept, no fence after scheduling, no query allowlist, `agent` on the attachment, no execution recheck, two registrations accepted, no schedule cleanup.
 - Alarm and closing: `stream-leases` last, a renewal failure stopping the other jobs, renewal not rescheduled, the error hidden, no `recheckMembers` guard, no reclaim on a lapsed frame.
 - B1R-1: a Person accepted by `prepareManagedQuery`.
-- Review fixes: admission recomputing the whole schedule, no early return with nothing due, cleanup dropping the other sockets' deadline.
+- Review fixes: admission recomputing the whole schedule, no early return with nothing due, cleanup dropping the other sockets' deadline, admission not arming a deadline left without an alarm.
 
 **Differences from the plan.**
 - `worker/src/stream-lease.ts` was not in the plan. It gains one constant, `LEASE_RETRY_MS = 250`, which names the 250 ms that `#scheduleLeaseRenewal` already used, because the alarm now needs the same delay to reschedule a failed renewal. No lease rule changed: `streamLeaseCurrent`, `leaseReplaces`, `leaseSubject` and `LEASE_RENEW_AHEAD_MS` are identical to M1-P3-79.
@@ -2735,10 +2735,12 @@ Plan: `m1/p3/B4A2_PLAN.md`. A linked Channel admits a WebSocket for a verified P
 
 #### B4a-2 review (fresh context) and fixes (M1-P3-81)
 
-Verdict: request changes, for finding 1 only. The review found no permission bypass, no leak and no path that sends application data to an admitted socket. It confirmed that no lease rule changed and that the state after every await in admission is rechecked. Findings 1 and 2 were reproduced with failing tests before the fix.
+Verdict: request changes, for finding 1 only. The review found no permission bypass, no leak and no path that sends application data to an admitted socket. It confirmed that no lease rule changed and that the state after every await in admission is rechecked, except the directory association (below). Findings 1 and 2 were reproduced with failing tests before the fix.
 1. **Fixed (medium, availability, failed closed).** Admission recomputed the deadline for every socket, and could move a nearly due renewal up to 250 ms later. Enough admissions could have kept postponing it until leases lapsed. Admission now only ever brings the deadline forward (`wakeBy` with the new socket's own time), and the cleanup after a failed admission keeps a deadline that other sockets need. The later deadline was reproduced. The full lapse was not: in the local runtime a stream renewed through 92 back-to-back admissions.
 2. **Fixed (low).** A renewal run with nothing due now returns before it names the authority. Otherwise a persistent failure there would have repeated every 250 ms with no lease left.
 3. **Recorded, not fixed (low, there before this slice).** `takeDue` removes every due row first, so when an ordinary job throws, it and the due jobs after it are lost until something schedules them again. Example: `presence` throws while `executions` is due, and the pending agent end waits. The inactive local row still denies use. "The other due jobs still run" holds only when `stream-leases` is what failed.
+
+**Second pass on M1-P3-81: GO.** Findings 1 and 2 are closed. It found one new low issue, caused by that fix and corrected in M1-P3-82: `wakeBy` does nothing when an earlier row stands, so a row left without an alarm by a failed arm was no longer repaired by the next admission. Admission now always arms after `wakeBy`. A test reproduced it before the fix.
 
 Accepted as they are:
 - A Person who loses their directory association between that check and accept is caught at the first renewal, about 2.5 s later.

@@ -15,7 +15,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 - **P3 (enforcement): in progress.** B1–B3 done and reviewed (verdict GO, M1-P3-70). B4a is split into six slices:
   - B4a-0 done (M1-P3-73): the Nov 29 WIP is on merged P3, and its 19 failures are fixed.
   - B4a-1 done (M1-P3-74/75): stream eligibility leases renew by non-secret reference. Lapsed or refused sockets are reclaimed. Revocation is measured reaching a live stream in under 2 s. Notes: "B4a-1".
-  - B4a-2 done (M1-P3-80/81): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
+  - B4a-2 done (M1-P3-80/81/82): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
   - B4a-3 to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.

@@ -5662,6 +5662,8 @@ export class Channel extends DurableObject<Env> {
     try {
       // Only ever sooner: new sockets must not put off a renewal the others are waiting for.
       await this.alarms.wakeBy("stream-leases", leaseWake(server) ?? Date.now());
+      // An earlier deadline that stands may have lost its alarm to a failed arm.
+      await this.alarms.arm();
     } catch {
       scheduled = false;
     }

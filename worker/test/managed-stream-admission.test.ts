@@ -318,6 +318,23 @@ describe("renewal of an admitted socket", () => {
     expect(await inside(f, (_object, state) => leaseRow(state))).toBe(due);
   });
 
+  it("arms the alarm for a deadline that was left without one", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    // What a failed arm leaves behind: the row, earlier than the next socket needs, and no alarm.
+    const row = await inside(f, async (_object, state) => {
+      const at = Date.now() + 1500;
+      state.storage.sql.exec("UPDATE alarm_deadlines SET at=? WHERE job='stream-leases'", at);
+      await state.storage.deleteAlarm();
+      return at;
+    });
+    await open(f, { token: f.token });
+    await inside(f, async (_object, state) => {
+      expect(leaseRow(state)).toBe(row);
+      expect(await state.storage.getAlarm()).toBe(row);
+    });
+  });
+
   it("keeps the others' renewal armed when a socket that must wake sooner cannot be scheduled", async () => {
     const f = await subscribed();
     await open(f, { token: f.credential });
