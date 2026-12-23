@@ -2749,3 +2749,13 @@ Accepted as they are:
 - If an ordinary job and re-arming both fail, an `AggregateError` surfaces, where before only the arming error did.
 
 Not verified: how production Cloudflare combines a rethrown alarm error with an alarm re-armed in the same run, including its retry limit. Locally, one failed run recovers. Settle this with the alarm limit before any deployment.
+
+### OWNER DECISIONS — B4a-3 (2026-12-23)
+
+Pranay approved the B4a-3 plan (`m1/p3/B4A3_PLAN.md`) with these decisions and changes.
+- **D1:** only the inbound `hook` frame opens in B4a-3.
+- **D2:** B4a-4 splits into B4a-4a (send fence, W10, W11, W18, inbound `proxy`, then the CLI stream), B4a-4b (Relay, Directives and interrupts: W12, W13, R22, inbound W02–W04) and B4a-4c (private reads and terminal: W14, W15 wrapper, W17, inbound W05, W06 wrapper, W08, W09). B4a-5 keeps the Host sockets: W16, W15 Host, inbound W06 Host and W07.
+- **D3:** the full frame audit stays. Audit volume must be settled in B4a-4a, before the CLI streams to linked Channels, not only before deployment.
+- **Change 1, rate limits:** every frame, junk included, spends only its sender's own bucket (execution ID, or Person ID). The shared Channel bucket is spent only once a hook has passed every local check, just before its permit is requested.
+- **Change 2, rollback:** `touchAgent` changes the roster's memory and the socket attachment, not only SQL. A frame that is refused or rolled back leaves no sign of life.
+- **Change 3, requirement for B4a-4a.** Each hook frame adds two Organization audit rows (`permit_issued` and the exported outcome), kept 90 days. `Organization.cleanup()` deletes at most 100 audit rows per run, and runs with a mutation, an integration permit or the daily alarm. The Dashboard audit page loads 10 pages of 100, oldest first, so it shows only the oldest 1,000 records. B4a-4a must make cleanup keep up, show the newest records first, and keep admin decisions easy to find among frame records.

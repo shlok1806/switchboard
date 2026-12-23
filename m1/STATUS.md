@@ -1,6 +1,6 @@
 # M1 status (read this first)
 
-Last updated 2026-12-22. One page: where M1 stands, what comes next and what is undecided. Details
+Last updated 2026-12-23. One page: where M1 stands, what comes next and what is undecided. Details
 live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your slice.
 
 ## Branches
@@ -12,22 +12,31 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 
 ## Packages
 - **P1, P2:** done, on bulletin.
-- **P3 (enforcement): in progress.** B1–B3 done and reviewed (verdict GO, M1-P3-70). B4a is split into six slices:
+- **P3 (enforcement): in progress.** B1–B3 done and reviewed (verdict GO, M1-P3-70). B4a is split into nine slices:
   - B4a-0 done (M1-P3-73): the Nov 29 WIP is on merged P3, and its 19 failures are fixed.
   - B4a-1 done (M1-P3-74/75): stream eligibility leases renew by non-secret reference. Lapsed or refused sockets are reclaimed. Revocation is measured reaching a live stream in under 2 s. Notes: "B4a-1".
   - B4a-2 done (M1-P3-80/81/82): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
-  - B4a-3 to B4a-6: not started (below).
+  - B4a-3: plan approved 2026-12-23 (`m1/p3/B4A3_PLAN.md`), in progress. B4a-4a to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: B4a-3, inbound frames W01–W09
-- Admitted managed sockets exist, but every frame they send is ignored. Open each frame with its own action, execution match and permit before any effect.
+## Next slice: B4a-3, inbound `hook` on managed sockets
+- Plan and owner decisions: `m1/p3/B4A3_PLAN.md`. It builds the per-frame pipeline (identity, order, limits,
+  permit, recheck) and opens one frame, `hook`. Every other W01–W09 frame stays closed until its slice below.
 - The sender is the socket's verified subject (`managedSubject`), never a name in the frame.
 - Owner decisions from B4a-2 that still hold (`m1/p3/B4A2_PLAN.md`): no credentials in the URL, no caller-asserted Person, and no merge into bulletin or deploy until all of P3 is complete and Pranay approves.
-- After B4a-3:
-  - B4a-4: outbound recipients W10–W18, plus the R22 Directive provenance (moved here from B4a-1). Agents' CLI streams move from `?token=` to an `Authorization` header.
-  - B4a-5: Host transport (R20), including the Host supervisor's header.
-  - B4a-6: adversarial matrices, plus `m1_agent_executions` retention (D4).
+- After B4a-3 (B4a-4 is split in three, owner decision D2):
+  - **B4a-4a:** the send fence, W10, W11, W18 acks and inbound `proxy`; then the CLI stream, with hook batching.
+    The managed CLI opens no stream today: `follow()` refuses. It must send an `Authorization` header, never
+    `?token=`, and must not stream before W18 acks are open **and the audit volume is settled**:
+    - Each hook frame adds two Organization audit rows. `cleanup()` deletes at most 100 per run, and the
+      Dashboard audit page reads the oldest 1,000 records.
+    - So B4a-4a must make cleanup keep up, show the newest records first, and keep admin decisions easy to
+      find among frame records (owner decision D3).
+  - **B4a-4b:** Relay, Directives and interrupts: W12, W13, the R22 Directive provenance, inbound W02, W03, W04.
+  - **B4a-4c:** private reads and terminal: W14, W15 (wrapper), W17, inbound W05, W06 (wrapper), W08, W09.
+  - **B4a-5:** Host transport (R20): W16, W15 (Host), inbound W06 (Host) and W07, and the Host supervisor's header.
+  - **B4a-6:** adversarial matrices, plus `m1_agent_executions` retention (D4).
   - Then B4b and P3 completion.
 
 ## Open decisions (Pranay)
@@ -35,7 +44,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 2. **Before any deployment:** renewal cost per open stream, a per-user stream limit, and the shared alarm. One alarm runs at a time, so a job longer than about 5 seconds can let leases lapse. That fails closed (4403, then reconnect). Also check how production retries an alarm that throws, and fix the older gap where an ordinary job that throws loses itself and the due jobs after it (notes: "B4a-2 review", finding 3).
 3. **Logged-out native sessions** keep a live stream until the session's own expiry. Sessions are stateless; membership and association are still re-checked at every renewal. This is accepted for now. Server-side session revocation would close it.
 4. **Inventory PARTIAL rows** still have no `decide()`: Organization metadata and list (N01/N02, O12, D04), bootstrap and identity facts (O01, D01–D05), and `profiles` (D06). They need explicit exemptions or decisions in B4.
-5. **The two R22 defaults** (needed by B4a-4). Codex chose them and Pranay has not confirmed them:
+5. **The two R22 defaults** (needed by B4a-4b). Codex chose them and Pranay has not confirmed them:
    delayed delivery fails closed once the sender's own session or credential expires, and provenance
    is kept for at most 24 hours. Notes: "Codex defaults (R22)".
 6. **H23, `GET /api/accounts`** (B4b): build it with owner consent per field, or deny it for good. It is refused today.
