@@ -158,3 +158,10 @@ Those for B4a-4a part 2 are in this file's version of M1-P3-98, those for the bu
   Claims do not turn Stale, and a Takeover answers 409 "which is not Gone". The silence check skips agents that are Gone already. Seen by the
   builder in a test run and confirmed by me in the code. Only the same agent, resumed, can still release the Task. Options: (a) a small slice of its
   own after part 3; (b) before part 3; (c) in B4b. Recommended: (a), before part 4, because agents that stream and claim Tasks make it common.
+- **3B's plan, fourth version, is saved.** A fresh critic reads it beside slice 3b's security review. It keeps room for changed agents that Tasks and
+  heartbeats cannot use, and gives true figures.
+- **Question 3 for Pranay, not asked yet (the plan's Q1): how long may a live Task lag when very many change at once?** After a bulk edit or a first
+  sync, 200 Tasks of 3 KB take 60 to 70 s to arrive, 200 of 10 KB about 4 minutes; one Task arrives at once; loading the page shows
+  everything. OD-27 (c) does not mention Tasks. (a) accept; (b) give Tasks more room, above the approved 200 messages or 512 KB for 10 s; (c) send Tasks
+  without their text, a slice of its own. Recommended: (a). **Waits for it:** build 2b only. Ask once the critic has checked the figures.
+- The gate of slice 3b (`github-comment`) runs on the commit that holds this line.
