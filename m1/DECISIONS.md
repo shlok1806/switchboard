@@ -100,3 +100,17 @@ Pranay's message in the chat of 2026-12-29 about the GitHub comment, confirmed w
 
 On the same day, told that an agent's own stream does not get the list of agents either (part 4 has to make the CLI read it), and that the
 late Activity line of OD-27 (d) needs a reconnect or a page load, Pranay wrote: "answers stay the same".
+
+Answers of 2026-12-29 to four questions asked with AskUserQuestion, each with the option Pranay chose:
+
+- **OD-29. A live Task may lag after a mass change** ("Accept the lag"), described to them as: one changed Task arrives at once; about 200 that change
+  together take 30 to 40 seconds for short ones, about a minute at 3 KB each and about 4 minutes at 10 KB each; reloading the page
+  shows everything; nothing is lost, only late; one very large Task may briefly exceed the limit of 512 KB per 10 seconds, so that it
+  cannot wait forever. They were told with it that if 300 agents changed at the same moment, the last would show after about 30 seconds.
+- **OD-30. The Claims of an agent that ends normally on a linked Channel are fixed right after part 3** ("Right after part 3"): a small slice of its
+  own, before part 4, that may be built and pushed. Today such Tasks are not marked as abandoned, so nobody can take them over.
+- **OD-31. Three existing test fixtures may be corrected for the second half of the history page fix** ("Yes, correct them"): `managed-helpers.ts` gets
+  the field that every real Channel has, and the store helpers in `managed-update-visibility.test.ts` and `managed-history-selectors.test.ts` also write
+  the two author columns that are always written. No assertion changes.
+- **OD-32. Old Update quotes may stay visible in GitHub's edit history of a status comment** ("Accept it"). It concerns only quotes written before a
+  Channel was linked, or before M1-P3-105.

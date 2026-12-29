@@ -149,3 +149,36 @@ Older ones are in this file's versions of M1-P3-98 and M1-P3-103.
 | 2026-12-29 | 3B: the design is changed to do what OD-27 says, not the other way round | Pranay accepted those words |
 | 2026-12-29 | The three observations of slice 3's review need no fix before the push | The reviewer said GO with nothing to fix. The first is a test in 3B, the second is defence in depth, the third was told to Pranay |
 | 2026-12-29 | The Claims of a normally ended agent are not fixed in slice 3b | Older than the slice and outside its scope; asked as question 2 |
+
+## Since the refresh of this file (M1-P3-107)
+
+- Slice 3b is pushed (`4ec78e6`). The builder of 3A, half A, is at work from that commit.
+- **Question 4 for Pranay, to ask with the other three: may half B of 3A correct three existing test fixtures that do not describe the real state?**
+  (The plan's section 6; no assertion is touched, no file is frozen.) `managed-helpers.ts` `bareChannel` gets the field `historyIndexes` that every real Channel
+  has; the `store` helpers in `managed-update-visibility.test.ts` and `managed-history-selectors.test.ts` also write the two actor columns that the real
+  `insert` always writes. (a) Yes; (b) no: then half B needs another way to test, and the plan goes back. Recommended: (a). **Waits for it:** half B.
+- **3B's plan, fourth critic: ASK PRANAY,** nothing blocking. The figures were recalculated and hold; no quiet access choice; nothing can wait for ever. Six
+  small findings go into a fifth version together with the answers: (1) "50 agents" is true for 50 changes, so either count an agent's
+  second change in a window under the slow marks' limit, with a test of agents that flip at every flush, or say it so; (2) a rest holds back
+  Events only, not agents and Tasks; (3) the timer that reads agents and Tasks again also starts after the first connection and after a `reload`;
+  (4) one very large Task may pass the 512 KB once: say it; (5) tell Pranay the agent figures, 30 s for 300 and 50 s for 500 at one moment;
+  (6) two test names become false and are renamed, and line numbers moved by 5. The OD-27 (c) finding counts as solved at attempt 2.
+- **Question 3 has a fourth option:** (d) when many Tasks wait, the Dashboard reads its Task list again by itself, without reloading the page.
+- **All four questions are being asked now.**
+
+## After Pranay's answers of the evening (2026-12-29)
+
+- **OD-29 to OD-32 recorded; no question is waiting.** All four of the questions above are answered. New slice in the queue, **4b: the Claims of a normally ended
+  agent** (OD-30), after part 3 and before part 4. It may be built and pushed; it needs a plan.
+- **3A, half A: code and tests are built, records not yet, nothing committed.** The builder stopped because pages of one row got slower: with 1,024 stored
+  runs, `limit=1` takes 14 ms instead of 12 with one running agent, 18 to 20 instead of 10 with 300, 29 instead of 10 with 1,000. Pages of 20 rows and more are
+  faster than before, and all M1 cases answer 200 in 48 to 129 ms, where all but one were a 404.
+- **Decided alone: the small-page cost is accepted.** The plan's stop rule was ours, not Pranay's; it changes neither access nor scope; at most about 20 ms, for
+  1,000 running agents, against pages that failed. Told to Pranay. The decided step (one query for principals and grants) saved 2 ms and is not built.
+- **3B's plan, fifth version:** the planner writes it now, with the fourth critic's six findings and OD-29.
+- **3A, half A is committed as M1-P3-108:** worker lint, typecheck and the full worker run passed on the tree (2,761 passed, 2 skipped); 43 mutations, 42 caught, one
+  equivalent (`7-one-rule`). I read the whole source diff, the parity test B3 and the test of a refused reader, and the logs of mutations 3, 9, 14 and 17. **Not yet run: full gate, D5, security review;** they come
+  after half B, over the whole slice from `4ec78e6`. The 43 mutations need no repeat unless half B changes what they cover.
+- **Open point for half B's builder:** mutation 9 (a refused reader gets an answer about the agents) was caught by a crash, not by the leak itself. A sharper form, 9b, must return the
+  agents' ranges to a refused reader.
+- **Next:** half B (plan 3.3 and following; fixtures allowed by OD-31), then gate, D5, review, push. The planner writes 3B's fifth version meanwhile.
