@@ -3076,3 +3076,11 @@ A Takeover still stores the last Update in its Event, inside Switchboard. What a
 **Mutations** (`~/code/m1-logs/github-comment/mutants.log`, one log each). The ten of the plan, each alone in a scratch copy, between two runs of the unmutated copy that passed. Each fails the test the plan names, at the first run. The new tests were also run against the source before this slice: the six that compare the whole text on an unlinked Channel pass there too, so that text did not change.
 
 **Found on the way, not changed.** On a linked Channel, `POST /api/agents/:id/end` sets the agent to Gone directly (operation `agent.end` in `worker/src/channel.ts`) and does not tell the Claims. The agent's Claim does not turn Stale, so a Takeover answers 409 "which is not Gone". The check for silent agents skips agents that are Gone already, so it does not repair this. An agent found Gone by that check does get Stale Claims. This is older than the slice.
+
+### GitHub status comment review
+
+**Commits.** Build M1-P3-105 (`4547ee2`), records M1-P3-106 (`44b68a5`). Reviewed as `1ff61db..44b68a5`.
+
+**Independent review, one pass: GO.** No finding. The reviewer traced every GitHub write to its caller and found no other path for Update text. One observation, told to Pranay: the summary of `finish_task` still goes into the pull request's text on linked Channels.
+
+**Gate.** `GATE PASSED` on `44b68a5` (`~/code/m1-logs/github-comment/gate-1229-193754-44b68a5-31818`): worker 2729 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 265, 253 screenshots; lint, typecheck, build and hook tests exit 0. An earlier run on the same commit passed every step and failed only because a `return;` in the new test file had no written reason yet. **D5:** 137 frozen files, 0 differ.

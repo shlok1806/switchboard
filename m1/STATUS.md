@@ -8,7 +8,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
 | `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through Update visibility, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through the GitHub comment slice, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 **`bulletin` stays separate from `main`** until it is publishable after rigorous testing (owner decision).
 Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
@@ -23,17 +23,15 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - B4a-4a part 1 done (M1-P3-88/89): audit retention and paging, the touched-file cap, the per-owner share. Notes: "B4a-4a part 1".
   - B4a-4a part 2 done (M1-P3-96/97): the send fence, acks and refusals to the sender only, inbound `proxy` digests and their memory limit. Notes: "B4a-4a part 2".
   - Update visibility done (M1-P3-100/101): Updates by Persons and by ended agents are readable on linked Channels, by verified writer. Notes: "Update visibility".
-  - The GitHub comment, then B4a-4a part 3 to B4a-6: not started (below).
+  - GitHub comment done (M1-P3-105): on linked Channels the Issue's status comment holds no Update text. Notes: "GitHub status comment without Update text".
+  - B4a-4a part 3 to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: the GitHub status comment without Update text (OD-24, OD-25)
-- On linked Channels the Issue's status comment keeps status, holder, Steps and history, and never contains Update text.
-  Until it is built, the comment still quotes the latest Update, also to people outside the Workspace.
-  Plan, approved: `m1/p3/GITHUB_COMMENT_PLAN.md`.
-- **Then B4a-4a part 3**, in two steps: the history page's 404 and 503 on busy Channels (OD-23, plan approved:
-  `m1/p3/B4A4A_3A_PLAN.md`), then live Events, backlog and the Dashboard with names (OD-18, OD-26, OD-27; plan in review:
-  `m1/p3/B4A4A_3B_PLAN.md`). Both come from `m1/p3/B4A4A_PLAN.md`, approved with owner decisions A to F.
+## Next slice: B4a-4a part 3, in two steps
+- **First the history page's 404 and 503 on busy Channels** (OD-23). Plan, approved: `m1/p3/B4A4A_3A_PLAN.md`.
+- **Then live Events, backlog and the Dashboard with names** (OD-18, OD-26, OD-27). Plan, in review: `m1/p3/B4A4A_3B_PLAN.md`.
+  Both come from `m1/p3/B4A4A_PLAN.md`, approved with owner decisions A to F.
 - **Then part 4,** CLI streaming. It may be planned, not built, without a new word from Pranay (OD-22).
 - Every W01–W09 frame but `hook` and `proxy` stays closed until its slice below. The sender is the socket's verified
   subject (`managedSubject`), never a name in the frame.
@@ -73,8 +71,9 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 12. **Closed (OD-8): proxy text on linked Channels** has a memory limit, 16 million characters, oldest forgotten first
     (built in B4a-4a part 2).
 13. **To decide in B4a-6 (OD-9):** whether a frame that an agent may not write leaves an audit row. Today it leaves none.
-14. **To ask with the next batch:** whether old quotes may stay visible in GitHub's edit history of a status comment. Nothing
-    waits for it (`m1/p3/GITHUB_COMMENT_PLAN.md`, section 7).
+14. **To ask with the next batch** (`m1/OVERSEER.md`, "Questions waiting for Pranay"): old quotes in GitHub's edit history; when to
+    fix that a linked agent's normal end leaves its Claims not Stale, so nobody can take its Tasks over; and how long a live
+    Task may lag after a mass change.
 
 OD-1 to OD-28 are Pranay's decisions of 2026-12-29, in full in `m1/DECISIONS.md`.
 
