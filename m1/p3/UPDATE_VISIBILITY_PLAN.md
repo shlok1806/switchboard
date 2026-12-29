@@ -1,78 +1,80 @@
 # Plan: Update visibility (slice 3 in `m1/OVERSEER.md`; builds OD-2 and OD-3)
 
-Written against `bbff1dc` in `/Users/pranayskarpuram/code/switchboard-p3`. B4a-4a part 2 is not built yet, so line numbers may move (3.8). I only read code; I ran no test, build or mutation.
+Third version, written against `d8fc761`. B4a-4a part 2 is in that code, and every line number below was read there. I only read code: I ran no test, build or mutation.
 
-**In short.** When a linked Channel stores an Update, it also stores the verified native identity of its writer, in the same transaction. Managed reads then ask the Organization about that writer, not about "this agent's current execution". There is no new route, frame or public RPC method. Size, by estimate: about 190 source lines and one new test file, so one review sitting and no split.
+**In short.** When a linked Channel stores an Update, it also stores the verified native identity of the writer, in the same transaction. Managed reads then ask the Organization about that writer, not about "this agent's current execution". The Task number of an Update, and the filter by Task, are given only to a reader who may read Tasks. There is no new route, frame or public RPC method, and no change to the Dashboard's code. By estimate: about 260 source lines, one new worker test file and one new Dashboard test file. That is one review sitting. Do not split it: Updates that show Task numbers must not ship before the filter is closed.
 
-**What changed since the first version**
-- **Cost (B1):** authors are now checked as one list, not row by row. A page of new Updates costs the same few Organization calls whatever its number of rows or authors (3.4, 3.7). Presence, wake and old-Update rows still cost two calls each, as today.
-- **Questions:** there are now nine. All need an answer before building, and silence settles none. Question 2 is rewritten. Question 9 (summary of an ended agent) is new. Memory notes are in question 5.
-- **One recommendation changed:** question 4 (addressed Updates), from "hide" to "show".
-- **Tests:** V22 to V27 and E1 to E3 are new, and mutations 1 and 13 now have a test that catches them.
-- Section 9 answers each finding. Two of the critic's points are only partly right: the cure suggested in B1, and N5.
+**Rulings used:** OD-2, OD-3, OD-10 to OD-14, OD-16 to OD-21. Building is approved by OD-22. Section 7 has one open question. Nothing in this plan depends on its answer.
+
+**Not in this slice:** memory notes (OD-15), names in the Dashboard (OD-18, part 3), the history page's 404 and 503 on busy Channels (OD-23), live stream and backlog.
+
+**Words used**
+- **Stamp:** the new record of who wrote an Update.
+- **Old Update:** an Update with no stamp. It was stored before this slice, or while the Channel was unlinked.
+- **Right to read Tasks:** `task.read`.
 
 ---
 
 ## 1. What a real person or agent sees after this slice
 
-Written as if every recommendation in section 7 is accepted.
-
 **On a linked Channel**
-- A Person's Update posted after this slice appears in `GET /api/events`, for every reader that route already admits. The author is `{kind:"person", personId}`, with no login. Today it is hidden from everyone, its author included.
-- An agent's Update posted after this slice stays in `GET /api/events` after its execution ends, and after the same agent starts a new execution. Today it disappears at that moment.
-- `GET /api/agents/:id/summary` for an active agent also shows Updates from its earlier executions, if they ran under the same principal. For an ended agent it still answers 404 (question 9).
-- Updates stored before this slice behave exactly as today (question 1).
-- **The Dashboard changes, though its code does not.** It reads the same `GET /api/events` (`dashboard/src/data/http.ts:222`), so Persons' Updates appear on its next load, **without a name** until part 3:
-  - the log row shows an empty name (`log.tsx:83`), and so do the task and home views (`format.ts:66`);
-  - grouping by who wrote puts all Persons in one group, `person:undefined` (`ActivityView.tsx:46`);
-  - filtering by a Person does not find these Updates (`filters.tsx:17`).
-- The live stream and backlog do not change. They are part 3.
+- A Person's new Update appears in `GET /api/events` for every reader that route already admits, its author included. The author is `{kind:"person", personId}`, with no login. Today it is hidden from everyone.
+- An agent's new Update stays in `GET /api/events` after its run ends, and after the same agent starts again. Today it disappears.
+- An Update addressed to particular agents appears too, with `payload.to`. Today nobody can read it.
+- A reader who may read Tasks sees `task: N` on a new Update. Today nobody sees the number.
+- A reader who may not read Tasks sees the same Update without the number. Filtering by any Task gives them an empty page. Today the filter works for them.
+- `GET /api/agents/:id/summary` of an active agent also shows Updates from its earlier runs under the same registered agent. For an ended agent it stays 404.
+- Once an agent is revoked for good, all its Updates disappear for everyone who reads the linked Channel.
+- Old Updates behave as today. The one difference is that the Task filter no longer returns them to a reader who may not read Tasks (3.6).
 
-**An agent with the acceptance scenario's grant** (`task.read`, `task.claim`, `channel.update.write`; `m1/SPEC.md:115`) can post Updates but cannot read any. `GET /api/events` answers 404, even for its own Updates, because the route needs `channel.history.read`, `channel.update.read` and `agent.view`. That is today's rule and this slice keeps it.
+**Who lacks the right to read Tasks?** Only agents whose grant leaves it out. Every human role has it (`principals.ts:12-29`), so everybody who uses the Dashboard has it.
 
-**On an unlinked Channel:** nothing changes. The new table is neither created nor read there.
+**In the Dashboard** (its code does not change)
+- **Task pages.** Today they show no Update on a linked Channel, because the server never sends the number. The page asks for `?task=N` and then keeps only Events with `e.task === N` (`TaskDetail.tsx:64-65`, `history.ts:90-91`). After this slice the server sends the number, so the Update appears in the Timeline and in the Task inspector (`TasksView.tsx:431-434`). It appears when the page is opened or loaded again, not live.
+- **Names.** A Person's Update has an empty name until part 3 (`log.tsx:83`, `format.ts:66`, `TaskDetail.tsx:453`). Grouping by writer puts all Persons in one group (`ActivityView.tsx:46`), and filtering by a Person does not find these Updates (`filters.tsx:17`).
+
+**An agent with the acceptance scenario's grant** (`task.read`, `task.claim`, `channel.update.write`) can post Updates but cannot read any, not even its own. This is today's rule, kept by OD-21.
+
+**On an unlinked Channel** nothing changes. The new table is neither created nor read there.
 
 ---
 
 ## 2. What the code does today
 
-**Writing an Update** (`worker/src/channel.ts`)
-- `#managedWrite` (`:2333`) gets `verified` (`:2370`) from `org.verifyExecution(token)` or from the native session. A mutation permit is issued through `decide()`. At commit, the consumed permit's actor must equal `verified`.
-- `/api/updates` (`:2828-2889`) commits in one transaction: permit, Update budget, then `#postUpdate` (`:2844`, defined `:4754`).
-- The `recordSource` callback returns early for agents (`:2849`). For Persons it writes `ManagedEffectProvenances` rows. Those last at most 24 hours and are cleared on every policy change, so they cannot serve as attribution.
-- The stored Event names a Person only by login. The verified `personId` is not kept with the Event.
+**Writing** (`worker/src/channel.ts`)
+- `#managedWrite` (`:2341`) gets `verified` (`:2378-2383`) from the credential or the native session. The permit is issued through `decide()`, and at commit it must match `verified` (`:2423-2436`).
+- `/api/updates` (`:2836-2897`) commits in one transaction: permit, budget, then `#postUpdate` (`:2852`, defined at `:4762`).
+- Its `recordSource` callback returns early for agents (`:2857`). For Persons it writes `managed_effect_provenance` rows. Those last at most 24 hours and are cleared on every policy change (`:1281`), so they cannot serve as attribution.
+- The stored Event names a Person only by login.
 
-**Reading Updates**
+**Reading**
 | Place | Today |
 |---|---|
-| `worker/src/managed-history.ts:39-41` `managedStoredEvent` | Returns null for any author that is not an agent. This is the OD-2 gap |
-| `worker/src/channel.ts:1565-1595` history projection | Needs `association.active === 1`, then checks `agent.view` / `history.author` for that one execution. First half of the OD-3 gap |
-| `worker/src/organization.ts:1263` `consentTarget` | Finds only executions with status `active`. Second half of the OD-3 gap |
-| `worker/src/organization.ts:2014-2049` target check | Also needs the agent's owner active in the Organization and Workspace, a valid grant and an active principal. `:2024-2030` refuses an Event older than the current execution |
-| `worker/src/managed-summary.ts:126-152` | Same rule, through `managedAgentAttribution` |
-| `worker/src/managed-projection.ts:53` `safeSharedEvent` | An Update with `to` is hidden from everyone |
+| `managed-history.ts:39-41` | Omits every author that is not an agent. This is the OD-2 gap |
+| `channel.ts:1573-1603` | Needs an active association, then checks `history.author` for that one execution. First half of the OD-3 gap |
+| `channel.ts:1576-1582` | **The Task filter compares the stored number and never asks for `task.read`** |
+| `organization.ts:1263-1274` | `consentTarget` finds only active executions. Second half of the OD-3 gap |
+| `organization.ts:2014-2049` | Also needs the owner's memberships, a valid grant and an active principal, and refuses an Event older than the execution |
+| `managed-summary.ts:126-152` | The same rule. Then `task.read` for each Update that names a Task |
+| `managed-projection.ts:52-54` | Hides an addressed Update and never returns the number |
 
-**What a read costs** (`worker/src/managed-query.ts`)
-- Every successful check adds its deadline (`:182`), and `boundary()` denies once any of them has passed (`:139`). So the whole read, release included, must finish within 2,000 ms of the first check.
-- Checks run one after another: each visible row once when read, and once at release (`:259`).
-- Each check is two calls between objects, not one. For an agent, the Organization calls back to the Channel (`organization.ts:975`). For a Person, the Channel first asks the identity directory (`channel.ts:1461`, `auth.ts:155`).
-- Persons' rows and ended agents' rows are dropped today without a call. Checked row by row, each would cost two.
-- The Dashboard asks for 1,000 rows on every open, with no fallback (`http.ts:222`). A failure there fails the whole load.
+**What a read costs** (`managed-query.ts`)
+- Every successful check adds its deadline (`:182`), and `boundary()` denies once any has passed (`:139`). So the read, release included, must finish within 2,000 ms of the first check.
+- Checks run one after another. Each is two calls between objects: for an agent reader the Organization calls back to the Channel (`organization.ts:975`), and for a Person the session is read again first (`channel.ts:1468-1479`).
 
-**Every read path that returns these Updates**
-| Path | Before | After | Where `decide()` is reached |
-|---|---|---|---|
-| `GET /api/events`: forward, `ids`, tail, before, task, stored or merged | Updates by agents, from their current execution only | Plus stamped Updates by Persons and by ended executions | Reader: `channel.history.read`, `channel.update.read`, `agent.view`. Authors: 3.4. All through `authorizeChannelRead` → `channelDecision` → `decide()` (`organization.ts:2134`) |
-| The same with `?agent=` | That agent's current execution | Also its ended executions; never a Person | Same |
-| The same with `?type=wake` | Wakes | Unchanged | Unchanged |
-| `source=local` | Empty | Unchanged | Unchanged |
-| `GET /api/agents/:id/summary` | Current execution's Updates; 404 once ended | Active agent: earlier executions of the same principal too. Ended agent: question 9 | Route: `agent.view` on the agent. Authors: 3.4 |
-| `prepareManagedQuery` (`channel.ts:1346`): `stream.event`, `stream.backlog`, `connector.channel` | As history; I found no caller outside the Channel | As history | Same |
-| `GET /api/librarian` | Uses Updates for times only; returns neither text nor author | Unchanged | Unchanged |
-| Legacy readers (Ask, MCP tools, history RPCs) | Closed on linked Channels | Unchanged | Not applicable |
+**Every read path that returns Updates**
+| Path | After this slice |
+|---|---|
+| `GET /api/events`: forward, `ids`, tail, before, after, task, agent, stored or merged | New Updates by Persons and by ended executions, under the rules of section 3 |
+| `?type=wake`, `source=local` | Unchanged |
+| `GET /api/agents/:id/summary` | Active agent: earlier executions of the same principal too |
+| `prepareManagedQuery` (`channel.ts:1354`): `connector.channel`, `stream.*`, `local.history` | As history. No caller outside the Channel found. All but `local.history` need `task.read` for the whole read |
+| `GET /api/librarian` | Unchanged. It uses Updates for times only and returns no text or author. The whole read needs `task.read` |
+| Legacy readers | Closed on linked Channels, unchanged |
 
-**Documents that disagree with the code**
-- `B4A4A_PLAN.md`, "Owner decisions and changes" point 2, is right about both gaps, but its line numbers have moved. `organization.ts:1992` is now `:2024-2030`.
+**Where documents and code disagree**
+- **OD-20 says that on an agent's own page, a reader who may not read Tasks does "not see Updates about a Task at all, as today".** The code is stricter: the summary needs `task.read` for its Tasks part (`managed-summary.ts:97`), so such a reader gets a 404 for the whole page. An existing test fixes this (`managed-composed-query-policy.test.ts:84-147`). The ruling still holds, and this slice keeps the 404.
+- `STATUS.md` decision 11 still says that ten questions are unanswered.
 - The comments at `managed-history.ts:40` and `organization.ts:74` become incomplete. The builder corrects both.
 
 ---
@@ -84,96 +86,155 @@ New file `worker/src/managed-update-sources.ts`:
 
 `managed_update_sources(event TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL, author TEXT NOT NULL)`
 
-- `kind` is `person` (author = `personId`) or `execution` (author = `executionId`).
-- It holds no login, GitHub ID, credential, digest or Update text.
-- It is created by the first permitted Update, inside that Update's commit transaction. Reads never create it (rule R14). If it does not exist, the reader treats every row as unstamped.
-- It is a separate table so that `events`, the raw 201 answer and the frozen legacy tests stay as they are.
-- It has no expiry: a stamp lives as long as its Event, and nothing deletes Events. The existing Update budget bounds its growth.
-- It is read with its own query, not a JOIN: one query per window, with the Event IDs passed as one JSON list (`json_each`, as `memory.ts:153` does). Existing test stubs answer `[]` to any SQL naming a `managed_` table, so those fixtures keep working.
+- `kind` is `person` (author = `personId`) or `execution` (author = `executionId`). No login, GitHub ID, credential or text.
+- It is created inside the commit of the first permitted Update, as `ManagedUpdateBudgets` does. **Reads never create it.** A read that finds no table treats every row as having no stamp, using the same catch as `managedAssociation` (`channel.ts:4140-4152`).
+- It has no expiry, and nothing clears it: not a policy change, an unlink or a relink.
+- It is read with its own query, passing the Event IDs as one JSON list (`json_each`, as `memory.ts:153` does). Test stubs answer `[]` to any SQL that contains `managed_`, so they keep working.
 
-### 3.2 Write path (`channel.ts`, about `:2844`)
-- At the start of the `recordSource` callback, before the early return at `:2849`, insert the stamp from `verified`. The author never comes from the request body, the login or the Event.
-- The insert shares the transaction with the permit, the budget and the Event. If it fails, nothing is stored.
+### 3.2 Write path (`channel.ts:2852-2857`)
+Insert the stamp as the first statement of the `recordSource` callback, before the early return, from `verified` only. The author never comes from the body, the login or the Event. If the insert fails, the transaction fails: 503, and nothing is stored.
 
-### 3.3 Read path
-One helper in the new module serves both history and the summary.
+### 3.3 The rules for one row
+The same helper in the new module serves history and summary.
 
-1. An Update with `to` follows the answer to question 4.
-2. **No stamp:** today's code runs unchanged. An agent's row needs its active execution; a Person's row is omitted.
-3. **Stamp present:** its Workspace must be the bound Workspace, and its kind must match the Event's author kind. Otherwise the row is omitted without asking the Organization.
-4. **When a window is read** (at most 1,000 rows), the helper collects the distinct authors of the stamped rows this caller could show and sends them in **one** check. Rows whose author is refused are left out before counts and cursor.
-5. **At release**, one fresh check lists every author still on the page. If any is refused, the whole page is withheld.
+1. **The caller's own filters come first:** agent, Task, wakes only, or the summary's agent.
+2. **No stamp: today's code, unchanged** (OD-10). A Person's row is omitted. An addressed row is omitted. An agent's row needs its active execution. No number is shown to anyone.
+3. **Stamp present:** its Workspace must be the bound Workspace (OD-17) and its kind must match the Event's author kind. Otherwise the row is omitted. It never falls back to rule 2.
+4. **The author must be admitted by the Organization** (3.5). Otherwise the row is omitted, before counts and cursor.
+5. **What is returned:** `safeUpdate(event, author, showTask)` in `managed-projection.ts` gives `{id, seq, at, actor, type:"update", payload:{text, to?}, task?}`.
+   - `actor` is `{kind:"agent", agentId}` or `{kind:"person", personId}` (OD-18, OD-21).
+   - `to` is present only when the Update is addressed (OD-13).
+   - `task` is present only when the reader may read Tasks (OD-20). When it is left out, nothing marks its absence: the row looks exactly like one that names no Task.
 
-`safeUpdate(event, author)` in `managed-projection.ts` returns `{id, seq, at, actor, type:"update", payload:{text}}`, using the existing `SafeAttribution` type. If question 4 is answered (b) or (c), `payload` also carries `to`. `safeSharedEvent` is not changed, because `managed-projections.test.ts` fixes its behaviour. Presence and wakes keep today's code.
+`safeSharedEvent` does not change, because `managed-projections.test.ts` fixes it. Presence, wakes and memory notes keep today's code (OD-14). No join date is compared (OD-16).
 
-**Stamped rows must never be pinned.** `pinTarget` (`channel.ts:1438`) makes `current()` require an active association with that same execution, so pinning an ended author would turn the whole page into a 404. The release check replaces the pin.
+**Rows with a stamp must never be pinned.** `pinTarget` (`channel.ts:1446`) makes `current()` require an active association, so pinning an ended author would turn the page into a 404. The release check replaces the pin.
 
-**Executor** (`managed-query.ts`, about 15 lines): a constituent may carry an optional `authors` part with three functions: `admission(rows)` and `release(keys)` each return one authorization or null, and `admitted(answer)` receives the admission answer. Both checks use the executor's own `check`, so the binding, revision and deadline fences apply. The admission deadline is kept for the whole query, even if a row is dropped later.
+**Constraint for the builder:** the history tests run on a bare object made from `Channel.prototype`, so the read path must not call a `#` method of `Channel`. Put the code in the module.
 
-### 3.4 Organization (`authorizeChannelRead`, `organization.ts:2202-2229`)
-`ChannelAuthorization` gains an optional `authors: { list, all }`. An entry is `{kind:"execution", executionId, agentId}` or `{kind:"person", personId}`.
+### 3.4 Executor (`managed-query.ts`)
+A constituent may carry an optional `shared` part. All three functions use the executor's own `check`, so the binding, revision and deadline fences apply.
 
-- It is accepted only with action `channel.update.read` and operation `history.authors`, for 1 to 1,001 well-formed entries (a full page and its lookahead row). Anything else is refused.
-- **First the reader:** the normal `channelDecision` → `decide(reader, "channel.update.read", …)`. If it denies, the answer is that denial and no author is looked at.
-- **Then the authors**, in the same synchronous step and at the same policy revision, through a new `#` method:
-  - **Execution:** load that exact row, whatever its status. Require the same Workspace, `legacyChannel` and `legacyAgentId`. Then apply the answer to question 2.
-  - **Person:** require a membership row for that Person in this Workspace. The row is kept, with status `revoked`, when a member is removed (`:3578-3595`). Then apply the answer to question 3.
-  - **Summary only:** the request also carries `targetExecutionId`, the agent's current execution. Each listed execution must have the **same `principalId`** as that one.
-- The answer lists the admitted authors. With `all: true` (release), one refused author refuses the whole check.
-- The deadline is today's 2,000 ms cap, shortened by the reader's own credential, not by the author's grant.
-- Event times are not compared. The stamp already names the execution, and the two objects have different clocks.
-- `channelDecision` itself does not change, so mutation permits are untouched.
+| Function | When | Used for |
+|---|---|---|
+| `open(check)` | Once, after the constituent's own check and before its first window | The Task right, when the request filters by Task |
+| `admit(rows, check)` | Once per window, before any row is projected | One check for all authors in the window. The Task right, if not asked yet and an admitted row names a Task |
+| `release(keys)` | At release, with the rows still on the page | Returns the checks to repeat. One refusal withholds the whole page |
 
-**Why a list, and does it respect the rules?** `P3_BATCH_PLAN.md:50` asks for a "fresh authority call per admission and result release" and forbids a positive cache.
-- Nothing is reused here. Each window gets one fresh answer when read, the page gets another at release, and `decide()` runs in both.
-- Pranay already approved this shape for part 3: "one Organization call covering all recipients and all distinct items (authors, tasks)" (`B4A4A_PLAN.md`, answer 1, under OD-7).
-- Checking each author once and once again at release, as the critic suggested, would also respect the rule. But under OD-3 every ended execution is a separate author, so its cost grows for as long as the Channel lives. 100 authors would need 206 checks one after another.
+- The deadlines of `open` and `admit` are kept for the whole read, even if the rows that needed them are dropped.
+- The release order is: per-row checks, shared checks, constituents, then the outer scope.
 
-### 3.5 Which decision authorizes what
+### 3.5 The author check (`organization.ts:2202-2229`)
+`ChannelAuthorization` (`:67`) gains an optional `authors: { list, all }`. An entry is `{kind:"execution", executionId, agentId}` or `{kind:"person", personId}`.
+
+- **Accepted only with** action `channel.update.read`, operation `history.authors`, `targetId` exactly `"authors"`, and 1 to 1,001 well-formed entries (a full page and its lookahead row). The operation without a list, or a list with anything else, is refused before any decision.
+- **First the reader:** `channelDecision` → `decide(reader, "channel.update.read", …)`. If it denies, that denial is the answer and no author is looked at.
+- **Then the authors,** in the same synchronous step and at the same policy revision, in a new `#admittedAuthors`:
+  - **Execution:** the row exists, whatever its status. Its Workspace, `legacyChannel` and `legacyAgentId` match. Its principal exists in this Organization and its status is **not `revoked`**. Nothing else is looked at (OD-11): not the run's status, the grant, `disabled`, or the owner's memberships.
+  - **Person:** a membership row for this Person exists in this Workspace, whatever its status (OD-12). Removing a member keeps the row with status `revoked` (`:3583-3600`). Use `Object.hasOwn`.
+  - **Summary only:** the request also carries `targetExecutionId`, the agent's current execution. Each listed execution must have the same `principalId` (OD-21).
+- The answer adds `authors`: the positions of the admitted entries. With `all: true` (release), one refused author refuses the whole check.
+- The deadline is today's 2,000 ms cap, shortened by the reader's own credential and grant, never by the author's.
+- Event times are not compared: the stamp already names the execution, and the two objects have different clocks.
+- `channelDecision` does not change, so mutation permits are untouched.
+
+**Why "revoked for good" is the principal's status.** `principal.update` to `revoked` needs someone who manages the agent, and every later update is refused (`:411-423`). No other code writes that status. It raises the policy revision, so a read in flight is withheld.
+
+**Why a list respects the rules.** `P3_BATCH_PLAN.md:50` asks for a fresh call per admission and per release, and forbids a positive cache. Each window gets one fresh answer, the page gets another at release, and `decide()` runs in both. OD-7 approved the same shape for part 3 (`B4A4A_PLAN.md`, answer 1).
+
+### 3.6 The Task right (OD-20)
+**The check:** action `task.read`, `targetId` `"tasks"`, operation `history.task`, through the ordinary `authorizeChannelRead` → `decide()`. One answer covers every number, because `decide()` never looks at the number and a grant's only constraint is a list of actions (`executions.ts:48`). If a later slice limits a grant to some Tasks, this must become a check for each number. Put that in a comment.
+
+**With a Task filter**
+- The right is asked in `open`, before any Event is read.
+- **Refused:** no Event is read, and the answer is 200 with an empty page. It is the same for every number, whether or not anything matches.
+- **Allowed:** the filter works as today. The right is asked again at release even if nothing matched, because "nothing matched" is information too.
+
+**Without a Task filter**
+- The right is asked at most once, in the first window where an admitted row names a Task.
+- Refused: the rows are shown without the number.
+- Allowed: the numbers are shown. The right is asked again at release if any row on the page shows one. A refusal then withholds the page.
+
+**What the Task filter returns, by kind of row**
+| Row | Reader may read Tasks | Reader may not | Ruling |
+|---|---|---|---|
+| New Update | Returned, with the number | Nothing | OD-20 |
+| Old Update by an agent whose run is active | Returned as today, without the number | **Nothing. This is a change** | OD-10, then OD-20 |
+| Old Update by a Person, addressed, or by an ended run | Hidden, as today | Nothing | OD-10 |
+| Wake or presence | Never matches: neither carries a number (`wakes.ts:46-56`, `agents.ts:1163-1165`) | Nothing | OD-14, OD-20 |
+
+OD-10 and OD-20 do not conflict. OD-10 says which old Updates can be read, and that stays the same without the filter. OD-20 closes the filter itself. One effect: an old Update never appears on a Task page, because it carries no number.
+
+**Other ways the number could leak**
+| Way | Result |
+|---|---|
+| Counts, `more`, `cursor` under a refused filter | Same for every number: `events: []`, `more: false` for stored, today's `unavailable` for merged and local, and the caller's own `cursor` or `null` |
+| A cursor from another query | 404, as today: it is bound to its selectors (`managed-history-selectors.ts:111`) |
+| `ids=` | Returns the Update without the number. `ids` with `task` is 404, as today |
+| `type=wake` with `task` | 404, as today |
+| `task` with `agent`, `before`, `after`, `tail` or `source` | The same empty page |
+| Error status | A refused filter reads no rows, so it can never give the 503 of the 10,000-row limit |
+| Word search in `connector.channel` | Searches the returned fields only, and the whole read needs `task.read` |
+| The summary | 404 for the whole page (section 2) |
+| The number written in the Update's text | Stays: it is what the author wrote |
+| The Issue's status comment on GitHub | Section 7 |
+
+### 3.7 The summary (`managed-summary.ts:126-152`)
+- Candidates are Updates by the page's agent. Old Updates keep today's rule. New Updates use the author check with `targetExecutionId`.
+- **The `task.read` check for each Update that names a Task stays, for both kinds.** If it is refused, the whole Update is dropped, not only its number.
+- An addressed Update is shown with `to` (OD-13). `SummaryUpdate` in `shared/src/summary.ts:20` gains an optional `to`.
+- An ended agent's page stays 404 with no new code (OD-19): the route check needs an active execution.
+
+### 3.8 Which decision authorizes what
+Every read check goes executor → `authorizeQuery` (which reads a Person's session again) → `authorizeChannelRead` → `channelDecision` → `decide()` for the reader.
+
 | Step | Decision |
 |---|---|
 | Storing the Update and its stamp | The existing permit for `channel.update.write` |
-| Opening the route | Unchanged: history, Update and agent-list reads |
-| The authors of a window, and again of the page at release | `channel.update.read` for the reader, plus the author facts above |
+| Opening the route, and closing it | Unchanged: `channel.history.read`, `channel.update.read`, `agent.view` |
+| The authors of a window, and of the page at release | `channel.update.read`, plus the author facts of 3.5 |
+| The Task number and the Task filter, at admission and at release | `task.read` |
 
-### 3.6 Failure behaviour
+### 3.9 Failure behaviour
 | Event | Result |
 |---|---|
-| Author refused when read | Row left out before counts and cursor. One audit row per check, not one per Update as today |
+| Author refused when read | Row left out before counts and cursor |
 | Author refused at release | 404; the whole page is withheld |
+| `task.read` refused when read | Number left out, or an empty page under the filter |
+| `task.read` refused at release, after it was allowed | 404; the whole page is withheld |
 | Reader refused | 404 `resource_denied` |
-| Reader revoked, or any policy change, during the read | 404; the whole page is withheld |
-| Relink during the read | 404; the binding check fails |
-| **Page too slow: more than 2,000 ms after the first check** | **404 `resource_denied`, the same as a refusal, with nothing partial. The reader cannot tell the two apart.** Existing tests fix this answer (`managed-query.test.ts:246-258`), so this slice keeps it. 3.7 says when it can happen |
-| Organization unreachable | 503 `authority_unavailable`, nothing partial |
+| Any policy change or relink during the read | 404; the whole page is withheld |
+| More than 2,000 ms after the first check | 404, the same as a refusal, with nothing partial. Existing tests fix this |
+| **10,000 rows read before the page is full** | **503 `managed_read_unavailable`, with nothing partial (`managed-query.ts:119`, `:195`, `:211`).** An existing limit. This slice makes it rarer, because more rows are visible. OD-23 deals with it |
+| Organization unreachable | 503 `authority_unavailable` |
 | Retry of a read | Safe |
 | Retry of a POST | Stores a second Update, as today |
-| Relinked to another Workspace | Old rows omitted |
-| Relinked to the same Workspace | Stamped rows readable again |
+| Relinked to another Workspace | Rows with a stamp are omitted |
+| Relinked to the same Workspace | Rows with a stamp are readable again |
+| Unlinked | Everyone with access to the repo sees every stored Update, a revoked agent's included (OD-17) |
 
-### 3.7 Cost
-Counted from the code, not measured. Checks for one page of history:
+**What the audit log gets.** Today each refused author writes a denial, merged into one row per actor, action, Workspace, reason and minute (`organization.ts:3364-3394`). A list that is only partly refused is an allowed check, so without extra code it would write nothing.
+- **When a list has a refused author, write one denial** with reason `author_hidden` and `targetId` `authors`. The same merging applies: at most one row per reader, Workspace and minute, with a count. It does not say which author.
+- A refused `task.read` writes the ordinary denial, merged the same way. An agent without the right that reads often leaves one such row a minute.
+- An allowed read writes no row, as today.
 
-**8 + 2 × (rows still checked one by one)**
+### 3.10 Cost
+Counted from the code, not measured. For one page of history:
 
-- The 8 are three to open the route, one for the authors of a full window, one for the authors at release, and three to close. Each further window holding stamped rows adds one.
-- **Many distinct authors change nothing:** 3 or 300 authors on a page cost the same 8 checks.
-- Rows still checked one by one are presence, wakes and unstamped Updates of agents that are active now. An agent writes a presence Event whenever it changes between live and idle (`agents.ts:1153`).
+**6 + 1 per window with stamped rows + 1 at release + 2 if a Task number or filter is involved + 2 × (rows still checked one by one)**
 
-**An existing fault that this slice does not cure.** A Channel with many recent presence or wake rows by active agents can already exceed 2,000 ms and answer 404 today. This slice makes that less likely, because new Updates no longer cost anything per row. The same list check could carry presence and wakes, with no change in who sees what, but it would change expectations in `managed-history.test.ts:139-148`. **For the overseer:** schedule that before part 3, which loads the same pages.
+- The 6 are three checks to open and three to close.
+- A Channel with exactly 1,000 new Updates: **8** checks, or **10** when any names a Task. With more than 1,000, `tail=1000` reads a second window for its lookahead row: 9, or 11.
+- At most 10 windows fit in the 10,000-row limit, so the fixed part never exceeds **19**, whatever the number of authors.
+- Rows still checked one by one are wakes, presence, and old Updates of active agents. Presence Events are rare on linked Channels: a heartbeat updates the agent's row and writes no Event (`channel.ts:2946-2970`). They come mainly from registering and from going silent.
 
-**The builder** runs V23 and also times a page of 1,000 stamped Updates and a mixed page. A local time does not prove production, where the objects may be far apart; the fixed number of calls is the protection. If V23 cannot be met, stop and report. Do not cache decisions or lengthen the deadline.
+**The builder** runs V23, and times a page of 1,000 stamped Updates and a mixed page. A local time does not prove production. If the call counts cannot be met, stop and report. Do not cache decisions or lengthen the deadline.
 
-### 3.8 Overlap with part 2
-By its draft, part 2 edits `channel.ts` from about `:5735` on and `organization.ts:3023-3040`. This slice edits `channel.ts` near `:1565-1595` and `:2844-2849`, and `organization.ts` near `:67-77` and `:2202-2229`. Expect shifted lines, not conflicts. **Part 3 must use this helper and the Organization's author rule for live and backlog Events.**
-
-### 3.9 A limit to remember: stamped Updates need their execution row
-A stamped agent Update is readable only while its row in the Organization's `executions` table exists. Nothing deletes those rows today, but registration is refused at 1,024 of them (`organization.ts:2819-2824`). If a later slice prunes them, old Updates would vanish and OD-3 would be undone. **Note for B4a-6:** any pruning must first keep what this check needs (Workspace, Channel, agent ID, principal).
-
-### 3.10 One agent ID, two principals
-An agent ID is login/CLI/session. The same session can be registered again under a different principal, as long as the same Person owns it (`channel.ts:3690-3701`).
-- **Summary:** shows only Updates whose execution has the current principal.
-- **History:** shows both, under the same agent ID, and nothing marks the difference. `?agent=` returns both too.
+### 3.11 For later slices
+- **Part 3** must use this helper, the author rule and the Task rule for live and backlog Events.
+- **B4a-6:** a stamped agent Update is readable only while its row in `executions`, and its principal's row, exist. Nothing deletes them today, but registration is refused at `MANAGED_RECORD_CAP` executions (`organization.ts:2821`). Pruning them would undo OD-3.
+- **B4a-4c:** `wake.capped` makes the Channel write an Update for an agent (`wakes.ts:64`) outside this write path. It is closed on linked Channels today. The slice that opens it must add the stamp, or those Updates vanish when the run ends.
+- **OD-15's slice:** `GET /api/memory` returns and filters notes by Task without asking for `task.read` (`channel.ts:1908-1931`), while the summary does ask.
 
 ---
 
@@ -183,225 +244,194 @@ An agent ID is login/CLI/session. The same session can be registered again under
 
 | Case | Exact answer |
 |---|---|
-| Nonmember, or member of another Organization or Workspace | 404 |
-| Organization administrator who is not a Workspace member | 404 |
-| Agent whose execution is revoked, or whose credential has expired | 404 |
-| Agent whose grant lacks a needed read action, the scenario's grant included | 404 |
+| Nonmember; member of another Organization or Workspace; administrator who is not in the Workspace | 404 |
+| Agent whose run is revoked or whose credential expired | 404 |
+| Agent whose grant lacks a needed read right, the scenario's grant included, even for its own Update | 404 |
 | Channel binding at another generation or Workspace | 404 |
 | Reader revoked between read and release | 404, no Update text |
-| Page too slow (3.6) | 404, no Update text |
+| Page too slow | 404, no Update text |
 | Organization unreachable | 503 `authority_unavailable` |
-| Internal author check by a reader without the right | `ok: false`, and no list of authors |
-| Allowed reader; stamp from another Workspace, another Channel, another agent, or of the wrong kind | 200; the row is absent; counts and cursor do not reveal it |
-| Allowed reader; summary; stamp from another principal | 200; the row is absent |
-| Allowed reader; Person's Update without a stamp | 200; row absent (question 1) |
-| Allowed reader; Update with `to` and no stamp | 200; row absent (questions 1 and 4) |
-| `ids=` naming a hidden Update | 200; row absent, same as an unknown ID |
+| Allowed reader without `task.read`, no filter | 200; the Update without `task` |
+| The same reader with `task=N`, any N | 200; `events: []`, the same body for every N |
+| The same reader, `/api/agents/:id/summary` | 404 |
+| Summary of an ended agent | 404 |
+| Update of an agent revoked for good | 200; the row is absent for every reader |
+| Stamp from another Workspace, Channel or agent, or of the wrong kind | 200; the row is absent; counts and cursor do not reveal it |
+| Stamp naming a Person who was never in the Workspace | 200; the row is absent |
+| Summary; stamp from another principal | 200; the row is absent |
+| Old Update by a Person, or addressed | 200; the row is absent |
+| `ids=` naming a hidden Update | 200; the same body as for an unknown ID |
+| Internal author check by a reader without the right | `ok: false`, and no `authors` |
 
 ---
 
 ## 5. Tests and mutation checks
 
-**New file `worker/test/managed-update-visibility.test.ts`**, using the real Organization and Channel through `managedRequest` unless noted. Its agent reader holds `channel.history.read`, `channel.update.read` and `agent.view`, which is more than the scenario's grant.
+**New file `worker/test/managed-update-visibility.test.ts`.** Real Organization and Channel through `managedRequest`, unless marked "stub".
+- Build on `queryExecutionFixture` and `b2Request`.
+- Readers: a second native Person who is a Workspace member and owns no agent; an agent with all read rights; an agent without `task.read`.
+- To change something between the read and the release, wrap the Channel's Organization stub, as `permits` does (`managed-stream-cases.ts:206`).
 
+*Who sees what*
 - **V1** "shows a Person's Update to its author, a viewer and an agent by personId, with no login"
 - **V2** "attributes by the verified Person when the body names someone else or a login is reused"
 - **V3** "omits a Person's Update that has no stamp, without changing count or cursor"
 - **V4** "keeps an agent's Update after its execution ends"
 - **V5** "keeps Updates from an earlier execution after the same agent starts again, in history and summary"
-- **V6** "keeps today's rule for an agent's Update without a stamp"
-- **V7** "omits a stamp naming another agent's execution, another Channel's execution, or a Person never in the Workspace"
+- **V6** "keeps today's rule for an agent's Update without a stamp, and shows no Task number on it"
+- **V7a** "omits a stamp naming another agent's execution on the same Channel and Workspace"
+- **V7b** "omits a stamp naming an execution of the same agent ID on another Channel"
+- **V7c** "omits a stamp naming a Person who was never in the Workspace"
+- **V7d** "does not admit an execution of another Workspace of the same Organization". Calls `authorizeChannelRead` directly, with the same Channel and agent ID
 - **V8** "omits a stamp whose kind does not match the Event's author"
-- **V9** "omits after a relink to another Workspace and shows again after a relink to the same one"
-- **V10** "answers a uniform 404 for every reader denial" (each reader row of section 4, with the scenario's grant)
+- **V9** "omits a Person's Update after a relink to a second Workspace of the same Organization, and shows it again after a relink to the first". The writer and the reader are members of both
+- **V10** "answers a uniform 404 for every reader denial": each reader row of section 4, with the scenario's grant
+- **V13** "shows an addressed Update with its addressees to every reader, by a Person and by an agent, in history and summary, and hides an old one"
+- **V14** "leaves presence, wakes and memory notes of an ended execution as they were"
+- **V19** "hides an agent's Updates only once the agent is revoked for good". Visible after: run ended, run revoked, grant revoked during and after the run, grant expired, agent disabled, owner removed from the Workspace, owner removed from the Organization. Hidden from every reader after the agent is revoked
+- **V20** "keeps a Person's Update after they leave the Workspace, and after they leave the Organization"
+- **V21** "pages past hidden rows with a correct cursor"
+- **V25** "leaves an earlier principal's Updates out of the summary, and shows them in history"
+- **V27** "answers 404 for the ended agent's summary, and finds its Updates with the agent filter"
+- **V29** "shows an Update from before a member joined"
+
+*Storage and failure*
 - **V11** "withholds the whole page when the reader is revoked before release"
 - **V12** "answers 503 without content when the Organization is unreachable"
-- **V13** "applies the rule for addressed Updates, by a Person and by an agent" (question 4)
-- **V14** "leaves presence, wakes and memory notes of an ended execution as they were" (question 5)
 - **V15** "stores the Update and its stamp together or not at all"
-- **V16** "keeps the stamp across a policy invalidation"
+- **V16** "keeps the stamp across a policy change"
 - **V17** "creates no table on an unlinked Channel or on a managed read"
 - **V18** "stores no login, credential or text in the stamp"
-- **V19** "applies the revocation rule": run ended, run revoked, grant revoked while the run is active and after it ended, grant given again, grant expired, agent disabled, agent revoked, owner left (question 2)
-- **V20** "applies the rule for a Person who left" (question 3)
-- **V21** "pages past hidden rows with a correct cursor"
-- **V22** "the author check itself refuses a reader without the right". Calls `authorizeChannelRead` directly with one execution author and one Person author: as a nonmember, a member of another Workspace, an administrator outside the Workspace, an agent without `channel.update.read`, and with a wrong generation. Each gets `ok: false` and no list. A control reader gets both authors.
-- **V23** "a page of 1,000 Updates makes the same 8 checks for 3 authors and for 300". Counts calls with a stub authority on `tail=1000`.
-- **V24** "checks every author on the page again at release". Stub authority: the last `history.authors` call comes after all reads, lists every author shown and asks for all. When it is refused, the page is a 404 with no text.
-- **V25** "leaves an earlier principal's Updates out of the summary, and shows them in history"
-- **V26** "refuses an author list that is empty, over 1,001 entries, malformed, or sent with another action or operation"
-- **V27** "answers the ended agent's summary as decided" (question 9)
+- **V22** "the author check itself refuses a reader without the right". Calls `authorizeChannelRead` directly as a nonmember, a member of another Workspace, an outside administrator, an agent without `channel.update.read`, and with a wrong generation. Each gets `ok: false` and no `authors`. A control reader gets both kinds of author
+- **V23** (stub) "makes the same 8 checks for 3 authors and for 300, and 10 when an Update names a Task", with exactly 1,000 rows
+- **V24** (stub) "asks about every author on the page again at release, and withholds the page when that is refused"
+- **V24b** "refuses a release list with one hidden author". Real Organization: between read and release, the principal's stored status becomes `revoked` with no new policy revision. The answer is 404
+- **V26** "refuses an author list that is empty, over 1,001 entries, malformed, or sent with another action, operation or target"
+- **V28** "writes one merged audit row for hidden authors, with a count, and none for a page without any"
+
+*Task numbers*
+- **T1** "shows the Task number to a reader who may read Tasks, in plain, ids, tail and agent reads"
+- **T2** "gives a reader without task.read the Update with exactly the fields of one that names no Task"
+- **T3** "answers every Task filter alike to a reader without task.read". Compares the whole body for a number with matches and one without, across `tail`, `before`, `after`, `agent` and each `source`. The matches include an old Update of an active agent, and a wake row given a number by hand
+- **T4** (stub) "asks for task.read before reading any Event when filtering by Task": no Event query when refused
+- **T5** (stub) "withholds the page when task.read is refused at release", in two cases: a page that shows a number, and a filter that matched nothing
+- **T6** "still returns an old Update of an active agent under the Task filter to a reader who may read Tasks, without a number"
+- **T7** (stub) "drops the whole Update from the summary when task.read is refused for its Task", for a new and an old Update. A stub is needed: with the real Organization the page is already a 404
 
 **Added to `worker/test/managed-query-executor.test.ts`:**
-- **E1** "keeps the author check's deadline when the row that needed it is dropped"
-- **E2** "releases only the authors of rows still on the page"
-- **E3** "makes no author check for a window without stamped rows"
+- **E1** "keeps a shared check's deadline when the row that needed it is dropped"
+- **E2** "asks at release only about rows still on the page"
+- **E3** "makes no shared check for a window that needs none"
 
-**Added to `worker/test/managed-projections.test.ts`:** **P1** "safeUpdate returns only the listed fields, and treats an addressed Update as decided".
+**Added to `worker/test/managed-projections.test.ts`:** **P1** "safeUpdate returns only the listed fields: addressees when there are any, the Task number only when asked".
+
+**New file `dashboard/test/task-updates.test.tsx`:** **D1** "shows an Update that carries the Task's number on the Task's page, and leaves out one without it", using the server's shape (`actor: {kind:"person", personId}`). It is a new file because `tasks.test.tsx` is frozen.
 
 **Mutation checks**
 | # | Break this | Must fail |
 |---|---|---|
-| 1 | Answer the author list before, or whatever, `decide()` says about the reader | V22. V10 alone would not catch it, because the route's own checks still answer 404 |
+| 1 | Answer the author list whatever `decide()` says about the reader | V22 |
 | 2 | Stamp the author from the login or the body | V2 |
-| 3 | Return Persons' Updates that have no stamp | V3, and existing `managed-history.test.ts:131` |
-| 4 | Drop the stamp's Workspace comparison and the Organization's Workspace match | V9 |
-| 5 | Drop the `legacyAgentId` match | V7 (agent case) |
-| 6 | Drop the `legacyChannel` match | V7 (Channel case) |
-| 7 | Drop the membership-row check | V7 (Person case) |
+| 3 | Return Persons' Updates that have no stamp | V3 |
+| 4a | Drop the Channel's comparison of the stamp's Workspace | V9 |
+| 4b | Drop the Organization's Workspace match | V7d |
+| 5 | Drop the `legacyAgentId` match | V7a |
+| 6 | Drop the `legacyChannel` match | V7b |
+| 7 | Drop the membership-row check | V7c |
 | 8 | Drop the kind comparison | V8 |
-| 9 | Require status `active` for a stamped execution | V4, V5 |
-| 10 | Put the login beside the `personId` | V1, P1 |
+| 9 | Require status `active` for a stamped execution | V4 |
+| 10 | Put the login beside the `personId` | V1 |
 | 11 | Write the stamp outside the transaction | V15 |
 | 12 | Clear stamps when provenance is cleared | V16 |
 | 13 | Skip the author check at release | V24 |
-| 14 | Ignore the answer to question 4 | V13, P1 |
-| 15 | Use the new rule for presence, wakes or notes | V14 |
-| 16 | Create the table in the constructor or on a read | V17 |
-| 17 | Stamp only Persons | V4, V5 |
-| 18 | Remove the question 2 rule, then the question 3 rule | V19, V20 (only if the chosen option hides something) |
-| 19 | Check authors row by row | V23 |
-| 20 | At release, accept a list with a refused author | V24 repeated with the real Organization, where the execution's record is changed after the first check without a new policy revision |
-| 21 | Drop the principal comparison | V25 |
-| 22 | Pin stamped rows | V4 |
-| 23 | Drop the size, shape or operation check on the list | V26 |
-| 24 | Forget the author check's deadline when a row is dropped | E1 |
-
-If mutation 4 survives when only one of the two comparisons is removed, record that the other covers it.
+| 14 | Hide addressed Updates that have a stamp | V13 |
+| 15 | Return addressed Updates without `to` | P1 |
+| 16 | Use the new rule for presence, wakes or notes | V14 |
+| 17 | Create the table in the constructor or on a read | V17 |
+| 18 | Stamp only Persons | V5 |
+| 19a | Drop the check that the principal is not `revoked` | V19 |
+| 19b | Also hide when the principal is `disabled` | V19 |
+| 19c | Also hide when there is no valid grant | V19 |
+| 19d | Also hide when the owner is no longer a member | V19 |
+| 20 | Require an active membership for a Person author | V20 |
+| 21 | Check authors row by row | V23 |
+| 22 | At release, accept a list with a refused author | V24b |
+| 23 | Drop the principal comparison in the summary | V25 |
+| 24 | Pin stamped rows | V4 |
+| 25 | Drop the size, shape, action, operation or target check on the list (one run each) | V26 |
+| 26 | Forget a shared check's deadline when a row is dropped | E1 |
+| 27 | Show the Task number without asking for `task.read` | T2 |
+| 28 | Filter by Task without asking for `task.read` | T3 |
+| 29 | Close the filter only for Updates that have a stamp | T3 |
+| 30 | Read the Events before asking for `task.read` under a filter | T4 |
+| 31 | Skip the `task.read` check at release | T5 |
+| 32 | Answer a refused filter with 404 only when something matches | T3 |
+| 33 | Drop the summary's `task.read` check for stamped rows | T7 |
+| 34 | In the summary, drop only the number instead of the Update | T7 |
+| 35 | Write no audit row for a partly refused list | V28 |
+| 36 | Show the number on old Updates | V6 |
 
 ---
 
 ## 6. Existing tests that would have to change
 
-**None**, if question 1 is answered (a) and question 5 (a), as recommended.
-
-- No file frozen by D5 changes under any answer.
-- If question 1 is answered (b), the `{inactive: true}` half of `managed-history.test.ts:182-189` changes from `{events: [], cursor: 0}` to the one shared agent Update, under OD-3. That file was added after `0bfb31f`, so it is not frozen. The `{authorDenied: true}` half stays.
-- If question 5 is answered (b), presence, wake and memory tests may change. The builder lists them before touching any.
+**None.**
+- No file frozen by D5 changes. The two worker files that gain tests were added after `0bfb31f`.
+- Existing history, summary and matrix tests use rows without a stamp, whose behaviour stays, or readers who have `task.read`. This is from reading.
+- `managed-history-selectors.test.ts` runs `task=1` through the new check. Its stub allows it, or refuses it at release, and both give the answers it expects.
 - If any other expectation turns out to need changing, the builder stops and reports.
 
 ---
 
-## 7. Questions for Pranay
+## 7. Open question for Pranay
 
-**All nine need an answer before building.** Each decides who can see something.
+Found while looking for every way a Task number can be seen. No ruling covers it. The behaviour exists today, and this slice does not change it. **Nothing in this plan depends on the answer, so building need not wait.**
 
-**1. What happens to Updates stored before this slice?**
-A Person's old Update was saved with only a login, not a verified identity, and nobody can see it today. An agent's old Update is visible only while that run is active. I expect only test data is affected, because `bulletin` must not be deployed before Package 3 merges; please confirm.
-- (a) Old Updates stay as they are: a Person's stay hidden, and an agent's disappear when its run ends. **This is an exception to OD-2 and OD-3 for old Updates.**
-- (b) An agent's old Updates also stay visible after its run ends, matched by time. This could show an Update the agent wrote while the Channel was not linked. Persons' old Updates stay hidden.
-- (c) As (b), and people also see Persons' old Updates, marked "a Person, not verified".
-- **Recommended: (a).** There is no proof of who wrote the old ones, and little or nothing real is lost.
-
-**2. Does an agent's Update stay readable when the agent was stopped or lost its rights, not just when its run ended?**
-Today its Updates vanish if its run is revoked, its grant is revoked or expires, the agent is disabled or revoked, or its owner leaves. "Revoke run" in the Dashboard is also the ordinary way for a manager to stop a run.
-- (a) They stay readable in every one of these cases.
-- (b) They are hidden if that run was revoked. A manager who only wanted to stop a run then also hides everything it wrote. Runs that ended by themselves stay visible, even if the grant is revoked.
-- (c) They are hidden while the agent has no grant here. Revoking a grant only deletes it, so this hides **everything** the agent ever wrote here, from runs that ended long ago too. Giving a new grant brings it all back.
-- (d) They are hidden only when the agent itself is revoked for good. Stopping a run, revoking a grant or disabling the agent hides nothing.
-- **Recommended: (a).** Revoking stops future actions, and the team keeps its record. The catch is that I found no way to delete an Update, so nobody could take down a harmful one. If you want such a way, choose (d), which takes one deliberate step that cannot be undone.
-
-**3. A Person writes an Update, then leaves the Workspace or the Organization. Can others still read it?**
-Nothing a Person wrote is shown today, so there is no behaviour to keep.
-- (a) Yes, under the same Person ID. Most readers cannot find out who that was, because the Channel's list of Persons shows only current members. Someone who manages members can still find the name in the Workspace's member list.
-- (b) No, it is hidden while they are not a member, and returns if they rejoin.
-- **Recommended: (a)**, for the same reason as question 2: the record should not change when someone leaves.
-
-**4. Who can read an Update addressed to particular agents (`to`)?**
-On linked Channels nobody can today, not even its author. On unlinked Channels everyone sees it, with the names of the agents it is for: addressing decides which agents are told, not who may read (ADR 0026).
-- (a) Nobody, for now. The author gets "posted" (201) with the text and never sees it again, and the addressed agents are not told either, because delivery comes only in B4a-4b. **This is an exception to OD-2 and OD-3.**
-- (b) Only the author and the addressed agents. Other members do not see it or learn that it exists. **This is also an exception, and it needs more code.**
-- (c) Everyone allowed to read Updates there, with the names of the agents it is for.
-- **Recommended: (c).** It follows your two rulings as written and matches unlinked Channels. The first version of this plan recommended (a).
-
-**5. What about the other things an ended agent leaves behind?**
-Three more kinds vanish when its run ends, and OD-3 names only Updates: presence ("live", "idle"), wakes, and **memory notes** (in `GET /api/memory` and in agent summaries). Notes are what agents write for each other to remember, such as dead ends.
-- (a) All three keep vanishing.
-- (b) Memory notes stay readable like Updates; presence and wakes keep vanishing.
-- (c) All three stay readable.
-- **Recommended: (a) for this slice, with memory notes in a slice of their own if you want them.** Losing notes is a real loss for later agents, but they use other code paths and would make this slice too large to review at once.
-
-**6. Can someone who joins later read Updates written before they joined?**
-There is no join-date check today, so they can read any visible Update.
-- (a) Yes.
-- (b) No, they see only what was written after they joined. This needs a stored date that does not exist yet.
-- **Recommended: (a).** A new member needs the history to catch up.
-
-**7. What happens to Updates when a Channel is unlinked or linked again?**
-Today another Workspace never sees Updates from before, and the same Workspace sees them again if it is linked again. After an unlink, everyone with access to the repo sees every stored Update, and unlinking already asks for that to be acknowledged.
-- (a) Keep all of this, now for Persons' Updates too.
-- (b) Updates written while linked are hidden after an unlink. Repo members would see gaps, and unlinked Channels would behave differently.
-- **Recommended: (a).** It is the rule people already accept when they unlink.
-
-**8. What name does a reader see for a Person?**
-The Channel returns only Person IDs today, never logins. The Dashboard shows an empty name for these Updates until part 3.
-- (a) Only the Person ID. A program can tell Persons apart, but a human sees no name until part 3. A Person who has left stays an ID for most readers even then, unless part 3 adds a lookup for past members.
-- (b) Also their current GitHub login, looked up by ID. A human sees a name at once. Every allowed reader, agents included, then learns the login, also of people who have left.
-- **Recommended: (a).** It is what `/api/persons` does, and part 3 is the planned place for names.
-
-**9. What does the summary page of an ended agent show?**
-It answers 404 today. After this slice, the same Updates are readable in the history, with `GET /api/events?agent=<id>`.
-- (a) It stays 404. People read an ended agent's Updates in the history, not on its own page.
-- (b) It opens and shows only the agent's Updates, with no Tasks, notes or status. The Channel deletes most ended agents after 7 days, so the page would then answer 404 again unless we store more.
-- **Recommended: (a).** The Updates are readable either way, and (b) adds a half-empty page that disappears after a week.
-
-**What depends on the answers**
-| Question | Parts of the plan |
-|---|---|
-| 1 | Step 2 of 3.3, V3, V6, section 6 |
-| 2 | One condition in 3.4, V19 |
-| 3 | One condition in 3.4, V20 |
-| 4 | Step 1 of 3.3, `safeUpdate`, V13, P1 |
-| 5 | V14; answers (b) and (c) add work |
-| 6 | Nothing under (a); (b) needs new design |
-| 7 | V9; (b) needs new design |
-| 8 | `safeUpdate`, V1, P1 |
-| 9 | V27; (b) needs new design |
-
-**Independent of every answer:** the table, the write path, the list check, reader denials, failure behaviour, and all tests not named above.
-
-**Two readings I kept from today, so that you can object:**
-- "Anyone allowed to read Updates there" means anyone the route already admits, which includes needing `agent.view`.
-- History shows an agent only by its agent ID, even if that ID has belonged to two principals of the same owner (3.10).
+**Switchboard copies the latest Update about a claimed Task into the Issue's status comment on GitHub. Should it keep doing that on linked Channels?**
+The comment quotes the Update's text and names the author by GitHub login or agent ID (`status-comment.ts:157-191`, called from `channel.ts:4796` and `claims.ts:370`). From the code, this also runs on linked Channels. So anyone who can read the Issue sees that Update and its Task, including people outside the Workspace. An Update of an agent revoked for good can stay quoted there, although OD-11 says "hidden from everyone".
+- (a) Leave it as it is. OD-11 and OD-20 then apply to what is read through Switchboard, not to the copy on GitHub.
+- (b) On linked Channels, the comment stops quoting Updates. It still shows who holds the Task and which Steps are done.
+- (c) Keep quoting, but not an agent that was revoked for good. A comment already written changes only when it is next updated.
+- **Recommended: (b), as a small slice of its own.** A private Workspace should not publish its Updates to everyone who can read the repo. The cost is that people who follow only the Issue no longer see progress in words.
 
 ---
 
 ## 8. Records to update, and what I did not verify
 
 **Builder**
-- `m1/p3/P3_ROUTE_INVENTORY.md`: H02 (`:66`), H05 (`:69`), H19 (`:83`), C22 (`:178`), O09 (`:194`, the new operation `history.authors` and its list), W10 and W11 (`:238-239`, preparation text only), M02 (`:265`), and a short "Update visibility" section. No class changes. H31 (`:96`) is unchanged; say why.
-- `m1/p3/P3_IMPLEMENTATION_NOTES.md`: a section for this slice, with the call count and the measured times.
+- `m1/p3/P3_ROUTE_INVENTORY.md`: H02 (`:66`), H05 (`:69`), H19 (`:83`), C22 (`:178`), O09 (`:194`, operations `history.authors` and `history.task`), W10 and W11 (`:238-239`, preparation text only), M02 (`:265`), and a short "Update visibility" section. No class changes. H31 (`:96`) is unchanged; say why.
+- `m1/p3/P3_IMPLEMENTATION_NOTES.md`: a section for this slice, with the call counts, the measured times and 3.11.
 - The two code comments named in section 2.
 
 **Overseer**
-- `STATUS.md` decision 11, `OVERSEER.md`, the log, and `DECISIONS.md` with Pranay's answers.
-- **For part 3:** names for Persons in the Dashboard (section 1), and the cost of presence and wake rows (3.7).
-- **For B4a-6:** pruning `executions` would undo OD-3 (3.9).
+- `STATUS.md` decision 11 and next slice, `OVERSEER.md`, and the log.
+- `OVERSEER.md` queue: the notes of 3.11 for part 3, B4a-4c, B4a-6 and slice 5b, and the question in section 7.
 
 **Not verified**
-- Anything at run time, including the times in 3.7 and the real distance between the objects in production.
+- Anything at run time, including the times in 3.10 and the distance between the objects in production.
+- That the Dashboard loads on a linked Channel. From reading, the calls it needs are all admitted, but nobody has run it, and `join` returns a Person ID where the Dashboard expects a name. `OVERSEER.md` already lists this for part 3.
 - That no other existing test depends on a stamped agent Update vanishing.
-- Whether the source inventory test needs an entry for the new file.
-- That no production Channel is linked; I inferred it from `STATUS.md:10`.
-- `status-comment.ts:180` puts a Task's latest Update in the GitHub issue comment, author login included. I did not check whether that runs on linked Channels. This slice does not touch it.
-- I searched the implementation notes for the relevant parts and did not read them all.
+- That the status comment is really written on a linked Channel. I followed the calls but found no test for it.
+- I read the part 2 section of the implementation notes in full, and only the headings of the rest.
 
 ---
 
-## 9. Answers to the critic
+## 9. Answers to the findings
 
 | Finding | Verdict | What changed |
 |---|---|---|
-| B1 cost | Right about the fault; a different cure | One list check per window and one at release, instead of one check per author. Reason in 3.4. Each check is in fact two calls between objects, which makes the finding stronger. Call count in 3.7 and V23, too-slow row in 3.6. Presence and wakes remain an existing fault, reported in 3.7 |
-| B2 silence | Right | "Silence is safe" is gone; all nine questions need answers. 1(a), 4(a) and also 4(b) are marked as exceptions |
-| B3 question 2 | Right (`organization.ts:427`, `:592-594`) | Rewritten with the real effects; V19 covers each state |
-| B4 missing questions | Right | Question 9 is new; memory notes are in question 5 |
-| N1 mutation 1 | Right | V22 calls the authority directly. The two operations the critic named are now one, `history.authors`, and the test covers both kinds of author |
-| N2 mutation 13 | Right | V24 |
-| N3 principals | Right; it needs the same owning Person | Principal comparison in the summary, V25, and 3.10 for history |
-| N4 Dashboard | Right | Moved to section 1 |
-| N5 departed Person | Partly right | The Channel's list has active members only (`organization.ts:2516-2523`). But the Workspace roster lists revoked members with their names, to whoever may manage members (`:694-710`, `workspace-api.ts:265-277`). Questions 3 and 8 say so |
-| N6 question 4 | Right | Option (b) added, and what the author sees under (a). My recommendation changed to (c) |
-| N7 pins | Right | Rule in 3.3, mutation 22 |
-| N8 pruning | Right | 3.9 and the note for B4a-6 |
-| N9 scenario grant | Right | Section 1, section 4 and V10; the test reader's wider grant is stated in section 5 |
+| B1, question 10 missing | Right | OD-20 is a rule: 3.6, section 4, T1 to T7, mutations 27 to 34 and 36 |
+| B1, Task pages | Right | Section 1: they show none of these Updates today, because the server never sends the number. No Dashboard code change is needed. D1 covers it |
+| B2, question 8 wrong | Right: an agent ID starts with its owner's login (`shared/src/agents.ts:172-178`) | The question is gone (OD-18). The server returns a Person ID for a Person and the agent ID for an agent, and no new name |
+| N1, audit | Right | 3.9 says what is written. A partly refused list writes one merged row. V28, mutation 35 |
+| N2, presence | Right | 3.10 corrected, with the code that shows it |
+| N3, 503 after 10,000 rows | Right | Added to 3.9 |
+| N4, tests that let mutations survive | Right | V7 is split into four tests that each differ in one fact only. V9 uses a second Workspace in the same Organization and a writer in both. V24b is a test of its own with the real Organization |
+| N5, the summary's `task.read` | Right, with an addition | The check stays (3.7), with T7 and mutations 33 and 34. With the real Organization such a reader already gets a 404 for the page, so only a stub can show that the check matters |
+| N8, `targetId` | Right | It is `"authors"`, and the Organization refuses anything else (3.5, V26) |
+| Overseer: `?task=N` without `task.read` | Right (`channel.ts:1576-1582`) | Closed before any Event is read, for every kind of row (3.6) |
+
+**Also corrected since the second version**
+- "8 checks" holds for exactly 1,000 rows. A longer Channel needs one more, for the lookahead row.
+- All line numbers are from after part 2.
+- The section on overlap with part 2 is gone.

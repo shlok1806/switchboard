@@ -8,18 +8,18 @@ stands so that a new session can continue. Git and the logs win over this file w
 | | |
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
-| Slice | B4a-4a part 2 is done and closed with M1-P3-98. If origin does not have that commit yet, the push is the one step left. Next in the queue: Update visibility |
-| Step | Update visibility: 3, revise. It waits for Pranay's answers to ten questions; then `planner` with the answers and the second critic's findings, then a fresh critic |
-| Plan file | `m1/p3/UPDATE_VISIBILITY_PLAN.md`, second version, a draft, not approved |
-| Last critic verdict | REVISE (second critic, 2026-12-29) |
-| Rulings the plan relies on | OD-2, OD-3, and the answers still to come |
-| Slice starts from | the last pushed commit, M1-P3-98 |
-| Next commit number | M1-P3-99 |
+| Slice | Update visibility (queue 3) |
+| Step | 4, build. The plan is approved and committed as M1-P3-99. One `builder` builds the whole plan, with the critic's notes 1 to 6 below |
+| Plan file | `m1/p3/UPDATE_VISIBILITY_PLAN.md`, third version. Do not change it: the builder hook checks that it is the version the critic read |
+| Last critic verdict | READY (third critic, 2026-12-29), eight non-blocking notes |
+| Rulings the plan relies on | See "Every access choice in the plan, and its ruling" |
+| Slice starts from | `d8fc761` (M1-P3-98), the last pushed commit |
+| Next commit number | M1-P3-100, for the build |
 | Log folder | `~/code/m1-logs/update-visibility/` |
-| Agent or gate running | none |
+| Agent or gate running | the builder, from right after M1-P3-99 |
 | Attempts | none |
-| Waiting for Pranay | The ten questions below |
-| Limit for this session | Pranay's goal of 2026-12-29: finish and push B4a-4a part 2, or stop with a question. Do not build the next slice; planning it is allowed. |
+| Waiting for Pranay | One question, not asked yet; nothing waits for it |
+| Limit for this session | Pranay's goal of 2026-12-29 (OD-22): build and push Update visibility and B4a-4a part 3, each with GATE PASSED, the D5 result and VERDICT: GO shown; or stop with a question; or 60 turns. Do not build part 4; planning it is allowed. |
 
 Pranay approved the B4a-4a plan, `m1/p3/B4A4A_PLAN.md`, with its four parts. For each part that is still to
 build, the planner checks that part against today's code and the decisions, and writes it out as a plan
@@ -33,59 +33,82 @@ In this order. A slice starts when the one before it is pushed; planning ahead i
 |---|---|---|---|
 | 1 | B4a-4a part 1 | Audit retention and paging, touched-file cap, owner share | **Done**, M1-P3-88 to 90 |
 | 2 | B4a-4a part 2 | `B4A4A_PLAN.md`, "Part 2", and the memory limit (OD-8) | **Done**, M1-P3-95 to 98 |
-| 3 | Update visibility | OD-2 and OD-3, designed and built before part 3 | Next. Waits for Pranay's answers, then one revision and a fresh critic. Building it needs a new go-ahead: the goal of 2026-12-29 excludes it |
-| 4 | B4a-4a part 3 | `B4A4A_PLAN.md`, "Part 3": live Events, backlog, the Dashboard. Its plan predates slice 3: revise it | Waits for slice 3 |
-| 5 | B4a-4a part 4 | `B4A4A_PLAN.md`, "Part 4": CLI streaming. Notes for it: "B4a-4a part 2" in the implementation notes | |
+| 3 | Update visibility | OD-2 and OD-3, with OD-10 to OD-21 | Now, at step 4 |
+| 4 | B4a-4a part 3 | First the history page's 404 and 503 on busy Channels (OD-23), then `B4A4A_PLAN.md`, "Part 3": live Events, backlog, the Dashboard, with names (OD-18). Its plan predates slice 3: revise it | Waits for slice 3. Building it is approved (OD-22) |
+| 5 | B4a-4a part 4 | `B4A4A_PLAN.md`, "Part 4": CLI streaming. Notes for it: "B4a-4a part 2" in the implementation notes | May be planned, not built (OD-22) |
+| 5b | Ended agents' memory notes | OD-15: they stay readable, under the same rules as Updates; notes stored before the slice stay as they are | |
 | 6 | B4a-4b | Relay, Directives, interrupts: W12, W13, R22 provenance, inbound W02, W03, W04. First split `managedRecipientLease` (notes, "B4a-4a part 2") | |
 | 7 | B4a-4c | Private reads and terminal: W14, W15 (wrapper), W17, inbound W05, W06 (wrapper), W08, W09 | |
 | 8 | B4a-4d | Switchboard's MCP tools for managed agents, without writing their credential to disk (OD-6) | |
 | 9 | B4a-5 | Host transport (R20): W16, W15 (Host), inbound W06 (Host) and W07, the Host supervisor's header | |
-| 10 | B4a-6 | Adversarial matrices, `m1_agent_executions` retention (D4), and the audit row for a refused frame (OD-9: ask Pranay again here). Pruning `executions` would undo OD-3 | |
+| 10 | B4a-6 | Adversarial matrices, `m1_agent_executions` retention (D4), and the audit row for a refused frame (OD-9: ask Pranay again here) | |
 | 11 | B4b | The inventory's remaining PARTIAL and BLOCKED rows (STATUS, open decision 4) | |
 | 12 | P3 final review | The whole of P3 against `m1/SPEC.md`. Ends with a report. The merge into `bulletin` is Pranay's | |
 
-**For part 3's plan** (found while planning slice 3, by reading, not measured):
-- A history page with many wakes or unstamped Updates by active agents costs two checks a row inside one 2,000 ms
-  deadline, so it can already answer 404 today. Presence adds little: a heartbeat on a linked Channel writes no Event.
-- A page can also answer 503 after 10,000 rows read, when fewer than 1,001 of them are visible (`managed-query.ts:119`).
-- The Dashboard's load has no fallback for either. Plan a fix before part 3, which loads the same pages.
-- The Dashboard shows a Person's Update without a name.
+**For part 3's plan** (found by reading, not measured):
+- A history page with many wakes or old Updates by active agents costs two checks a row inside one 2,000 ms deadline, so it can
+  already answer 404 today. It can also answer 503 after 10,000 rows read, when fewer than 1,001 of them are visible
+  (`managed-query.ts:119`). The Dashboard's load has no fallback for either. **OD-23: fix this before live Events are
+  built**, as a step of its own.
+- It must use slice 3's helper, the author rule and the Task rule for live and backlog Events (slice 3 plan, 3.11).
+- Names for Persons (OD-18). The Workspace page's rule is in `workspace-api.ts:251-277`. Until then the "By Agent" heading in
+  `ActivityView.tsx:46` and the `aria-label` in `NowView.tsx:322` say "undefined" for a Person's Update.
+- The "Revoke for good" dialog (`dashboard/src/org/views.tsx:483`) does not say that all the agent's Updates then disappear for
+  everyone. Suggest one sentence, in part 3.
+- To check: whether the Dashboard loads at all on a linked Channel. Its load needs `POST /api/persons` and `GET /api/relay`
+  to answer (`dashboard/src/data/http.ts:214-242`), and `join` returns a Person ID where the Dashboard expects a name.
+- **When part 3 is done, tell Pranay exactly how to see live updates on their Mac** with a local Worker and no production data.
 
-**For part 4 and Package 5:** a run that streams needs `channel.subscribe` in its grant. The acceptance scenario's three
-rights do not include it.
+**For other later slices:**
+- Part 4 and Package 5: a run that streams needs `channel.subscribe` in its grant. The scenario's three rights do not include it.
+- Slice 5b: `GET /api/memory` returns and filters notes by Task without asking for `task.read` (`channel.ts:1908-1931`).
+- B4a-4c: `wake.capped` writes an Update outside the write path that adds the stamp (`wakes.ts:64`).
+- B4a-4d: `cli/src/mcp-server.ts:173-174` returns `actor.person`, which a Person's Update on a linked Channel does not have.
+- B4a-6: pruning `executions` or principals would undo OD-3.
 
 ## Owner decisions
 
-In `m1/DECISIONS.md` (OD-1 to OD-9 so far). Do not copy them here.
+In `m1/DECISIONS.md` (OD-1 to OD-23 so far). Do not copy them here.
 
 ## Questions waiting for Pranay
 
-**Slice 3.** Section 7 of `m1/p3/UPDATE_VISIBILITY_PLAN.md` has nine, in full with options. Each is about who can see
-something, so each needs an answer before slice 3 is built. What waits: the revision and the build of slice 3, and
-part 3 after it. Ask them with these corrections:
-- **Question 2, option (c):** every grant has an end date, so under (c) everything the agent wrote also vanishes when
-  its grant simply runs out.
-- **Question 8:** its first sentence is false. An agent's ID starts with its owner's login (`agentIdFor`), so readers can
-  already work out the login of a Person who has an active agent. Option (b) would newly reveal only people without
-  one, and people who have left. Checked in the code.
-- **Question 10, new: does a reader see which Task an Update is about?** Today the history on a linked Channel leaves the
-  Task number out (`safeSharedEvent`), and the Task page keeps only Events with its number (`TaskDetail.tsx:64`), so an
-  Update posted from a Task's page never appears there. Checked in the code. Options: (a) yes, for everyone who can
-  read the Update; (b) yes, but only for readers who may also read Tasks; (c) no, as today: it appears in Activity only.
-- **The two readings at the end of section 7** need an explicit yes as well.
+**1. Not asked yet. Should the Issue's status comment on GitHub keep quoting Updates on linked Channels?**
+- Found: Switchboard copies the latest Update about a claimed Task into that comment, with the author's login or agent ID.
+  Nothing in `#postUpdate` (`channel.ts:4762`) or `status-comment.ts:157-191` checks whether the Channel is linked. So anyone
+  who can read the Issue can read that Update, people outside the Workspace included, and an Update of an agent revoked for
+  good can stay quoted. Read in the code by the planner, the critic and me; not run. It is so today, and slice 3 does not change it.
+- Options: (a) leave it; (b) on linked Channels the comment stops quoting Updates, and still shows the holder and the Steps
+  done; (c) quote all but agents revoked for good. Recommended: (b), as a small slice of its own.
+- Waits for it: nothing in slice 3 or part 3. Until it is answered, no report may say that a revoked agent's Updates are hidden
+  from everyone without naming this exception.
 
-### Second critic's findings on the slice 3 plan (REVISE), for the revision after the answers
+## Slice 3: every access choice in the plan, and its ruling
 
-- **B1, B2:** question 10 is missing and question 8 is wrong, as above. Correct section 1 too: Task pages do not show
-  these Updates at all.
-- **N1.** 3.6 is wrong about audit: denials are already merged by actor, action, Workspace, reason and minute. As
-  designed, a refused author in a partly refused list leaves no row. Say what is written, and test it.
-- **N2.** Presence Events are rare on linked Channels: correct 3.7.
-- **N3.** Add the 503 after 10,000 rows read to 3.6.
-- **N4.** Tests as worded would let mutations 5, 6, 4 and 20 survive: same Channel and same agent ID for V7, a second
-  Workspace in the same Organization for V9, and a test of its own with the real Organization for 20.
-- **N5.** The summary's `task.read` check for each Update stays for stamped rows; add a mutation.
-- **N8.** Name the `targetId` for `history.authors`.
+| Choice | Ruling |
+|---|---|
+| A Person's Updates are readable, attributed by the verified Person ID, without a login | OD-2, OD-18 |
+| An agent's Updates stay after its run ends, and after its run, grant or owner is gone; hidden once revoked for good | OD-3, OD-11 |
+| Updates without a stamp stay as they are, and show no Task number | OD-10 |
+| A Person's Updates stay after they leave; later joiners read older Updates | OD-12, OD-16 |
+| Addressed Updates are readable, with their addressees | OD-13 |
+| Presence, wakes and memory notes unchanged | OD-14 |
+| Another Workspace never sees them; the same one does again; after an unlink everyone with the repo does | OD-17 |
+| An ended agent's page stays 404 | OD-19 |
+| The Task number and the Task filter need `task.read`, for every kind of row | OD-20 |
+| Readers are those the history admits today; an agent's page shows one registered agent only | OD-21 |
+
+No ruling was needed for one thing that does not change: an Update by a Person written while a Channel was unlinked stays hidden once
+it is linked, because there is no verified identity (OD-2). Tell Pranay in the slice report.
+
+**The critic's notes for the builder** (1 to 6), and for the report:
+1. The Dashboard shows "undefined" in two places, not an empty name. Correct it in the notes, not in the plan.
+2. Cite OD-17 and ADR 0055 for rows written while unlinked.
+3. Freeze `part.shared` in `managed-query-registry.ts`, with a test and a mutation.
+4. Extra mutations: E2, an old addressed Update stays hidden, and number 31 once for each of its two cases.
+5. Say in the notes what the `author_hidden` audit row looks like to an administrator, and that a refused release writes one row, not two.
+6. The notes for later slices above.
+- For the report: on an agent's own page, a reader who may not read Tasks gets a 404 for the whole page. That is today's rule, and
+  stricter than the words Pranay confirmed in OD-20.
 
 ## Attempts
 
@@ -96,28 +119,25 @@ Three attempts is a stop.
 |---|---|---|---|
 | B4a-4a part 2 | Gate: reasons did not name the last gated commit | 1, solved | First gate on `2d926c2` (`gate-1229-110853-2d926c2-6378`): every step exited 0 and D5 was clean, but the three `--explained` reasons did not name `bbff1dc`, which had been gated during the setup. Only the reasons were reworded. The runner counts no failed step for it |
 
-**For every later gate:** each `--explained` reason must name the commit of the last gate on other code.
+**For every later gate:** each `--explained` reason must name the commit of the last gate on other code (now `2d926c2`).
 
 ## Evidence
 
 | Slice | Commit | Gate | Mutations | Review |
 |---|---|---|---|---|
 | B4a-4a part 1 | `63a1b84`, records `a437f4b` | Passed, `~/code/m1-logs/b4a-4a-1/final/`; run by hand, before the gate runner existed | 30 of 30, `~/code/m1-logs/b4a-4a-1/finish/mutants.log` | GO, notes "B4a-4a part 1 review" |
-| B4a-4a part 2 | Plan `cdd941e`, helper move `d71fa66`, build `2d926c2` (M1-P3-97), records M1-P3-98 | **GATE PASSED** on `2d926c2`, `~/code/m1-logs/b4a-4a-2/gate-1229-112239-2d926c2-50011`: worker 2652 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 264, 253 screenshots, lint, typecheck, build and hook tests exit 0. D5: 137 frozen files, 0 differ | 37 of 37 planned and 5 extra, `~/code/m1-logs/b4a-4a-2/mutants.log`; the overseer opened logs 1, 2, 3, 5, 6b and 31 | **VERDICT: GO** on `bbff1dc..2d926c2`. One low finding on a sentence in the plan, corrected in the notes, "B4a-4a part 2 review" |
+| B4a-4a part 2 | Plan `cdd941e`, helper move `d71fa66`, build `2d926c2` (M1-P3-97), records `d8fc761` (M1-P3-98) | **GATE PASSED** on `2d926c2`, `~/code/m1-logs/b4a-4a-2/gate-1229-112239-2d926c2-50011`: worker 2652 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 264, 253 screenshots, lint, typecheck, build and hook tests exit 0. D5: 137 frozen files, 0 differ | 37 of 37 planned and 5 extra, `~/code/m1-logs/b4a-4a-2/mutants.log`; the overseer opened logs 1, 2, 3, 5, 6b and 31 | **VERDICT: GO** on `bbff1dc..2d926c2`. One low finding on a sentence in the plan, corrected in the notes, "B4a-4a part 2 review" |
 
 The gate runner and the review hook keep their own record in `~/code/m1-logs/.evidence/`. The push hook
 reads that, not this table.
 
 ## Decisions the overseer made alone
 
+Those for B4a-4a part 2 are in this file's version of M1-P3-98.
+
 | Date | Decision | Reason |
 |---|---|---|
-| 2026-12-29 | Revise the part 2 plan once, after Pranay's answers, not before and again after | The answers change the same plan; one revision needs one fresh critic |
-| 2026-12-29 | Asked the planner to go through every refusal that carries a current policy revision | A client drops a refused Event for good, and the approved rule is "sent only for a definite Organization refusal". It found passing conditions that the first version would have reported as final |
-| 2026-12-29 | Checked every access choice in the part 2 plan against a ruling before building | OD-7 with `B4A4A_PLAN.md`, Part 2, OD-8 and OD-9 cover them all; the table is in this file's version of M1-P3-97 |
-| 2026-12-29 | Two builders in sequence for part 2: the helper move, then the rest | The plan suggests a commit of its own for the move, so that its diff shows that no assertion changed |
-| 2026-12-29 | The second critic's notes went to the builder with the plan, without a third version | The critic said READY and asked for exactly that |
-| 2026-12-29 | A newly linked Channel may hold more than 16 million characters of legacy proxy text until its first accepted proxy frame: recorded as a known limit, not built | The approved plan describes it, the excess cannot grow, and it is reported to Pranay with the slice |
-| 2026-12-29 | Ask the slice 3 questions after part 2 is pushed | Nothing in part 2 depended on them, and an open question would have held it up |
-| 2026-12-29 | Accepted the builder's four differences from the plan | None changes behaviour: a filter in the test spies, helpers kept in the new test files, the order of two checks in `#frameSender` that cannot be told apart, and a larger diff than estimated |
-| 2026-12-29 | The reviewer's low finding is corrected in the notes, not in the approved plan | The plan stays as the critic approved it, and the finding asks for no code change |
+| 2026-12-29 | The history page fix (OD-23) is the first step of part 3, with a plan and commit of its own, before the live part | Pranay asked for it before live Events; a separate commit keeps each diff reviewable. No access changes |
+| 2026-12-29 | The critic's notes 1 to 6 go to the builder with the plan, without a fourth version | The critic said READY and asked for exactly that; none changes who sees what |
+| 2026-12-29 | One builder for the whole plan | The plan says not to split it: Task numbers must not be shown before the filter is closed |
+| 2026-12-29 | The question on the status comment is asked with the next batch | Nothing in slice 3 or part 3 depends on it |

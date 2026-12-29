@@ -33,3 +33,46 @@ and the notes (R10 to R23).
   "Decide in B4a-6 (Recommended)", described to them as: nothing changes now, and until then an Organization
   admin cannot see in the audit log that an agent's frames were refused. The question comes back with the
   adversarial tests in B4a-6, before P3 is finished.
+
+## 2026-12-29, on the Update visibility plan
+
+Pranay first answered in the chat: "1a, 2d, 3a, 4c, 5a, 6a, 7a, 8a, 9a, 10b. Yes to both readings at the end of section 7.
+bulletin has not been deployed." They then confirmed each one with AskUserQuestion, with the corrections described below.
+The question numbers are those of `m1/p3/UPDATE_VISIBILITY_PLAN.md`, section 7, and of `m1/OVERSEER.md` for question 10.
+
+- **OD-10. Updates stored before the Update visibility slice stay as they are** (1a, "Confirm all four"). A Person's stay
+  hidden; an agent's disappear when its run ends. This is an exception to OD-2 and OD-3. It loses only test data,
+  because `bulletin` has never been deployed (Pranay, 2026-12-29).
+- **OD-11. An agent's Updates are hidden only once the agent itself is revoked for good** (2d, "Confirm 2d"), described to them
+  as: everything the agent wrote is then hidden from everyone. Stopping a run, revoking or losing a grant, disabling the
+  agent, or its owner leaving hides nothing.
+- **OD-12. A Person's Updates stay readable after they leave** the Workspace or the Organization (3a, "Confirm all four").
+- **OD-13. An Update addressed to particular agents is readable by everyone allowed to read Updates there**, with the names of the
+  agents it is for (4c, "Confirm 4c"). The addressed agents are still not told until B4a-4b.
+- **OD-14. Presence, wakes and memory notes of an ended agent keep vanishing in this slice** (5a, "Confirm 5a and slice").
+- **OD-15. New slice after B4a-4a part 4: an ended agent's memory notes stay readable, under the same rules as its Updates**
+  ("Confirm 5a and slice"), described to them as: hidden once the agent is revoked for good, and notes stored before that
+  slice stay as they are.
+- **OD-16. Someone who joins later can read Updates written before they joined** (6a, "Confirm all four").
+- **OD-17. Relinking keeps today's rules, now for Persons' Updates too** (7a, "Confirm all four"). Another Workspace never sees
+  Updates from before a relink; the same Workspace sees them again; after an unlink, everyone with access to the repo sees
+  every stored Update.
+- **OD-18. The server gives only the Person ID for a Person's Update, and in part 3 the Dashboard adds a name under the Workspace
+  page's rule** (8a, "8a, Workspace page rule"). Described to them as: the Dashboard shows a GitHub login only where the
+  Workspace page already gives it to that reader: their own; everyone's, past members included, if they manage
+  members; owners of agent runs there if they may view agents. Otherwise it shows a short Person ID. Nobody learns a new name.
+- **OD-19. An ended agent's own page stays 404** (9a, "Confirm 9a"). Its Updates are read in the history, which can be filtered by
+  that agent.
+- **OD-20. Only readers who may read Tasks see which Task an Update is about** (10b, "10b, filter closed too"). Described to them
+  as: readers who may read Tasks see the number, and the Update appears on the Task's page. Others see the Update
+  without the number, and filtering by Task gives them nothing. On an agent's own page they still do not see Updates about a
+  Task at all, as today.
+- **OD-21. Two readings confirmed** ("Yes to both"). (1) "Anyone allowed to read Updates there" means whoever the history already
+  admits, which includes needing the right to view agents; an agent without the reading rights cannot read any, not even
+  its own. (2) The history shows an agent only by its agent ID, even if that ID has belonged to two registered agents of the
+  same owner; an agent's own page shows only Updates from the registered agent it belongs to now.
+
+Also from Pranay's message in the chat of 2026-12-29, about order and scope:
+
+- **OD-22. Update visibility and B4a-4a part 3 may both be built and pushed.** Part 4 may be planned, not built.
+- **OD-23. Before live Events are built, the history page's failures on busy Channels (404 or 503) are fixed.**
