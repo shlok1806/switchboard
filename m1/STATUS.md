@@ -24,11 +24,12 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: B4a-4a, part 1 (groundwork)
+## Current slice: B4a-4a, part 1 (groundwork), built and awaiting `/finish-slice`
 - The plan is approved: `m1/p3/B4A4A_PLAN.md`, with owner decisions A to F. Every W01–W09 frame but `hook` stays
   closed until its slice below.
 - It has four parts, each reviewed before the next starts:
-  1. Groundwork: audit retention and paging, the touched-file cap, the per-owner share.
+  1. Groundwork: audit retention and paging, the touched-file cap, the per-owner share. **Built, not yet
+     reviewed or committed.** Notes: "B4a-4a part 1".
   2. The send fence, acks and inbound `proxy`.
   3. Live Events, backlog and the Dashboard. **On hold** until Pranay approves a design (open decision 11).
   4. CLI streaming.
@@ -37,11 +38,7 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 - The slices (B4a-4 was split in three, owner decision D2; decision F adds B4a-4d):
   - **B4a-4a:** the send fence, W10, W11, W18 acks and inbound `proxy`; then the CLI stream, with hook batching.
     The managed CLI opens no stream today: `follow()` refuses. It must send an `Authorization` header, never
-    `?token=`, and must not stream before W18 acks are open **and the audit volume is settled**:
-    - Each hook frame adds two Organization audit rows. `cleanup()` deletes at most 100 per run, and the
-      Dashboard audit page reads the oldest 1,000 records.
-    - So B4a-4a must make cleanup keep up, show the newest records first, and keep admin decisions easy to
-      find among frame records (owner decision D3).
+    `?token=`, and must not stream before W18 acks are open. Part 1 settles the audit volume (owner decision D3).
   - **B4a-4b:** Relay, Directives and interrupts: W12, W13, the R22 Directive provenance, inbound W02, W03, W04.
   - **B4a-4c:** private reads and terminal: W14, W15 (wrapper), W17, inbound W05, W06 (wrapper), W08, W09.
   - **B4a-4d:** Switchboard's MCP tools in managed runs, **before Package 5**. Managed agents need them to claim
@@ -65,8 +62,8 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
    are never pruned. This is storage only and gives no access.
 9. **Shlok's agreement on M1 versus ADRs 0034–0036:** an Agent never acts as its Person, collaborators
    and proposals, and a lead's usage-paced queue. They came from upstream `main`.
-10. **Two limits for managed hooks: decided, to be built in B4a-4a part 1.** At most 5,000 touched files per
-    agent on linked Channels, oldest dropped. Each owner may spend at most 40% of the Channel's frame budget.
+10. **Closed: two limits for managed hooks** (built in B4a-4a part 1). At most 5,000 touched files per agent on
+    linked Channels, oldest dropped. Each owner may spend at most 40% of the Channel's frame budget.
 11. **Two gaps in managed reads** (block B4a-4a part 3; both confirmed at `6222af6`, details in the plan). They
     need a design that Pranay approves:
     - An Update written by a Person on a linked Channel is saved, but managed reads leave it out, even for its

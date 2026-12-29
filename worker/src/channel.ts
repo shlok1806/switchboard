@@ -177,7 +177,7 @@ import { type Caller, type ClaimRefusal, type ClaimResult, Claims } from "./clai
 import { isAgentId } from "./claims-api";
 import { DEFAULT_ATTACH_WAIT_MS, DIRECTIVES_SCHEMA, type DirectiveResult, Directives } from "./directives";
 import { type CodeChange, type GitHub, gitHubFor, readerFor, type WebhookChange } from "./github/index";
-import { HOOK_CAPTURE_SCHEMA, HookCapture } from "./hook-capture";
+import { HOOK_CAPTURE_SCHEMA, HookCapture, MANAGED_TOUCHED_FILES } from "./hook-capture";
 import { type ControlResult, DEFAULT_SPAWN_WAIT_MS, Hosts, type SpawnResult } from "./hosts";
 import { readJson } from "./http";
 import { LangfuseProject, openKeys, projectOf, type StoredLangfuse, sealSecretKey } from "./langfuse";
@@ -5988,8 +5988,10 @@ export class Channel extends DurableObject<Env> {
   async #managedFrame(ws: WebSocket, frame: ManagedFrame): Promise<void> {
     try {
       const sender = this.#frameSender(ws, frame);
-      // The shared budget last: only a hook about to ask for a permit may spend it.
-      if (sender === null || !this.frameLimits.takeChannel()) return;
+      // The shared budget last: only a hook about to ask for a permit may spend it, and only
+      // within its owner's share. No known owner, no share.
+      const owner = sender?.subject.ownerPersonId;
+      if (sender === null || owner === undefined || !this.frameLimits.takeHook(owner)) return;
       const org = this.env.ORGANIZATION.getByName(sender.organizationId);
       const request = {
         action: "channel.update.write",
@@ -6051,7 +6053,7 @@ export class Channel extends DurableObject<Env> {
           });
         // Reserves room for the evidence before anything is recorded.
         outcome("pending_commit");
-        this.hooks.record(agent.id, frame.events);
+        this.hooks.record(agent.id, frame.events, undefined, MANAGED_TOUCHED_FILES);
         outcome("committed");
         this.#queueManagedOutcomes();
       });

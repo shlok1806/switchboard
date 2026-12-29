@@ -6,6 +6,7 @@ import type {
   AgentExecution,
   AgentGrant,
   AgentPrincipal,
+  AuditView,
   BindingOperation,
   IdentityCommand,
   IdentityMutation,
@@ -98,6 +99,33 @@ export function canonical(value: unknown): string {
   }
   return JSON.stringify(value) ?? "null";
 }
+/**
+ * 1 for a routine audit row, else 0: an allowed frame or heartbeat, its permit or its outcome.
+ * These rows are many and say little, so they are kept for less time and listed apart (B4a-4a).
+ * Everything else is a decision, anything unknown included: a denial, also of a frame, and every
+ * change to a member, grant, credential or link. The indexes and the queries must use this very
+ * text, or SQLite cannot match them.
+ */
+const ROUTINE_AUDIT = `COALESCE(json_extract(body, '$.decision')='allow'
+  AND json_extract(body, '$.action')='channel.update.write'
+  AND json_extract(body, '$.resource.operation') IN ('frame.hook','frame.proxy','agent.heartbeat'), 0)`;
+/** Each kind of audit row: how to find it by time, and how long it is kept. Routine rows are cleaned first. */
+const AUDIT_KINDS = {
+  routine: { index: "audit_routine", where: `${ROUTINE_AUDIT}=1`, keptMs: 14 * DAY },
+  decisions: { index: "audit_decisions", where: `${ROUTINE_AUDIT}=0`, keptMs: 90 * DAY },
+} as const;
+export const AUDIT_PAGE = 100;
+/** Expired audit rows each permit or change removes. It adds at most 3, so cleanup outpaces growth. */
+const AUDIT_CLEANUP = 100;
+/** And how many more each alarm removes. */
+const AUDIT_ALARM_CLEANUP = 1000;
+export const AUDIT_VIEWS: readonly AuditView[] = ["all", "decisions", "routine"];
+/** Where an audit page ends: the next one starts at the record just before it in time. */
+export interface AuditPosition {
+  timestamp: number;
+  id: string;
+}
+
 function text(value: unknown, max = 200): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= max;
 }
@@ -127,7 +155,10 @@ export class Organization extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS owner_consents (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mutation_permits (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, expires INTEGER NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS directory_outbox (person TEXT PRIMARY KEY, generation TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS audit_request_decision ON audit(json_extract(body, '$.requestId'), json_extract(body, '$.reason'), json_extract(body, '$.policyRevision'));`);
+      CREATE INDEX IF NOT EXISTS audit_request_decision ON audit(json_extract(body, '$.requestId'), json_extract(body, '$.reason'), json_extract(body, '$.policyRevision'));
+      CREATE INDEX IF NOT EXISTS audit_by_time ON audit(timestamp, id);
+      CREATE INDEX IF NOT EXISTS ${AUDIT_KINDS.routine.index} ON audit(timestamp, id) WHERE ${AUDIT_KINDS.routine.where};
+      CREATE INDEX IF NOT EXISTS ${AUDIT_KINDS.decisions.index} ON audit(timestamp, id) WHERE ${AUDIT_KINDS.decisions.where};`);
   }
   private load(): State | undefined {
     const row = this.ctx.storage.sql.exec<{ body: string }>("SELECT body FROM aggregate WHERE id=1").toArray()[0];
@@ -2221,13 +2252,15 @@ export class Organization extends DurableObject<Env> {
       const credential = parsed
         ? this.identityRow<StoredCredential>("execution_credentials", parsed.credentialId)
         : null;
-      if (!parsed || !credential || !verified)
+      const execution = verified ? this.identityRow<AgentExecution>("executions", verified.executionId) : undefined;
+      if (!parsed || !credential || !verified || !execution)
         return { ok: false as const, status: 403 as const, reason: "subscription_required", policyRevision: 0 };
       subject = {
         kind: "execution",
         executionId: verified.executionId,
         credentialId: parsed.credentialId,
         credentialGeneration: credential.generation,
+        ownerPersonId: execution.ownerPersonId,
       };
     } else
       subject = {
@@ -2950,6 +2983,7 @@ export class Organization extends DurableObject<Env> {
     }
     const verified = "token" in input.actor ? await this.verifyExecution(input.actor.token) : undefined;
     return this.ctx.storage.transactionSync(() => {
+      this.#pruneAudit(AUDIT_CLEANUP);
       const result = this.channelDecision(input, verified);
       if (!result.ok) return result;
       const { actor, deadline } = result.value;
@@ -3012,8 +3046,9 @@ export class Organization extends DurableObject<Env> {
     );
     if (!verified || verified.executionId !== executionId) return denied;
     return this.ctx.storage.transactionSync(() => {
-      // Frames mint far more permits than the periodic cleanup removes, so each takes its share out.
+      // Frames mint far more permits and audit rows than the periodic cleanup removes, so each takes its share out.
       this.#pruneExpiredPermits(Date.now());
+      this.#pruneAudit(AUDIT_CLEANUP);
       const decided = {
         action: input.action,
         resource: input.resource,
@@ -3082,6 +3117,28 @@ export class Organization extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "DELETE FROM mutation_permits WHERE id IN (SELECT id FROM mutation_permits WHERE expires<=? LIMIT 100)",
       now,
+    );
+  }
+  /** Removes at most `limit` audit rows whose own retention is over, oldest first. */
+  #pruneAudit(limit: number, now = Date.now()): void {
+    let left = limit;
+    for (const { index, where, keptMs } of Object.values(AUDIT_KINDS))
+      left -= this.ctx.storage.sql
+        .exec(
+          `DELETE FROM audit WHERE id IN (
+            SELECT id FROM audit INDEXED BY ${index} WHERE ${where} AND timestamp<? ORDER BY timestamp, id LIMIT ?
+          ) RETURNING id`,
+          now - keptMs,
+          left,
+        )
+        .toArray().length;
+  }
+  #auditExpired(now = Date.now()): boolean {
+    return Object.values(AUDIT_KINDS).some(
+      ({ index, where, keptMs }) =>
+        this.ctx.storage.sql
+          .exec(`SELECT 1 FROM audit INDEXED BY ${index} WHERE ${where} AND timestamp<? LIMIT 1`, now - keptMs)
+          .toArray().length > 0,
     );
   }
   /** Internal audit sink. Historical outcomes confer no present content or mutation authority. */
@@ -3228,12 +3285,16 @@ export class Organization extends DurableObject<Env> {
   }
   override async alarm() {
     try {
-      this.ctx.storage.transactionSync(() => this.cleanup());
+      this.ctx.storage.transactionSync(() => {
+        this.cleanup();
+        this.#pruneAudit(AUDIT_ALARM_CLEANUP);
+      });
       await Promise.all([this.repairDirectory(), this.deliverPolicyInvalidations(Date.now() + 2000)]);
     } finally {
       const pending =
         this.ctx.storage.sql.exec("SELECT person FROM directory_outbox LIMIT 1").toArray().length ||
-        new PolicyInvalidations(this.ctx.storage.sql).pending();
+        new PolicyInvalidations(this.ctx.storage.sql).pending() ||
+        this.#auditExpired();
       await this.ctx.storage.setAlarm(Date.now() + (pending ? 60_000 : DAY));
     }
   }
@@ -3338,10 +3399,7 @@ export class Organization extends DurableObject<Env> {
       "DELETE FROM replay WHERE scope IN (SELECT scope FROM replay WHERE expires<=? LIMIT 100)",
       now,
     );
-    this.ctx.storage.sql.exec(
-      "DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE timestamp<? LIMIT 100)",
-      now - 90 * DAY,
-    );
+    this.#pruneAudit(AUDIT_CLEANUP, now);
   }
   private context(
     state: State,
@@ -4018,7 +4076,14 @@ export class Organization extends DurableObject<Env> {
     }
     return state.workspaces[id] ?? null;
   }
-  auditRecords(actor: PersonActor, after = 0, afterId = ""): AdminAuditRecord[] | null {
+  /**
+   * A page of the audit log for whoever manages the Organization, newest first, and only records
+   * whose retention is not over. `decisions` leaves out routine records; `routine` has only those.
+   */
+  auditRecords(
+    actor: PersonActor,
+    { view = "all", before }: { view?: AuditView; before?: AuditPosition } = {},
+  ): AdminAuditRecord[] | null {
     const state = this.load();
     if (
       !state ||
@@ -4031,13 +4096,23 @@ export class Organization extends DurableObject<Env> {
       ).decision !== "allow"
     )
       return null;
+    const now = Date.now();
+    const { routine, decisions } = AUDIT_KINDS;
+    const { index, where, since } =
+      view === "all"
+        ? {
+            index: "audit_by_time",
+            where: `(${decisions.where} OR timestamp>=${now - routine.keptMs})`,
+            since: now - decisions.keptMs,
+          }
+        : { ...AUDIT_KINDS[view], since: now - AUDIT_KINDS[view].keptMs };
     return this.ctx.storage.sql
       .exec<{ body: string; count: number; last_timestamp: number }>(
-        "SELECT body,count,last_timestamp FROM audit WHERE (timestamp>? OR (timestamp=? AND id>?)) AND timestamp>=? ORDER BY timestamp,id LIMIT 100",
-        after,
-        after,
-        afterId,
-        Date.now() - 90 * DAY,
+        `SELECT body,count,last_timestamp FROM audit INDEXED BY ${index}
+         WHERE ${where} AND timestamp>=? AND (timestamp, id)<(?, ?) ORDER BY timestamp DESC, id DESC LIMIT ${AUDIT_PAGE}`,
+        since,
+        before?.timestamp ?? Number.MAX_SAFE_INTEGER,
+        before?.id ?? "",
       )
       .toArray()
       .map((row) => ({

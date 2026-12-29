@@ -42,8 +42,10 @@ export const MAX_WAITING_CHARACTERS = 262_144;
 export const SENDER_LIMIT = { burst: 20, perMinute: 60 } as const;
 /** What a whole Channel may ask permits for: it protects the outcome outbox every managed write needs. */
 export const CHANNEL_LIMIT = { burst: 100, perMinute: 600 } as const;
-/** Above this many senders, those with a full bucket are forgotten: a new bucket is full too. */
-const MAX_SENDERS = 1000;
+/** What the agents of one owner may ask of that: 40% of it, so one Person's many runs leave room for others. */
+export const OWNER_LIMIT = { burst: 40, perMinute: 240 } as const;
+/** Above this many senders or owners, those with a full bucket are forgotten: a new bucket is full too. */
+const MAX_BUCKETS = 1000;
 
 /** A `hook` frame, checked and cut to size. `agent` is only what the frame claims. */
 export interface ManagedFrame {
@@ -73,31 +75,54 @@ export function parseManagedFrame(message: string | ArrayBuffer): ManagedFrame |
 /**
  * Token buckets, in memory: hibernation refills them, while permits and queue bounds still hold.
  * A sender's bucket pays for every frame it sends, junk included. The Channel's bucket pays only
- * for a hook about to ask for a permit, so nobody's junk uses up what other agents' hooks need.
+ * for a hook about to ask for a permit, so nobody's junk uses up what other agents' hooks need,
+ * and only within the share of the agent's owner.
  */
 export class FrameLimits {
   private readonly senders = new Map<string, UpdateBucket>();
+  private readonly owners = new Map<string, UpdateBucket>();
   private channel: UpdateBucket | undefined;
 
   /** Pays for one frame of `subject`, over all its sockets. False when it has sent too many. */
   takeSender(subject: LeaseSubject, now = Date.now()): boolean {
     const id = subject.kind === "execution" ? `execution:${subject.executionId}` : `person:${subject.personId}`;
-    if (this.senders.size >= MAX_SENDERS && !this.senders.has(id)) {
-      for (const [other, held] of this.senders)
-        if (refillBucket(held, now, SENDER_LIMIT.burst, SENDER_LIMIT.perMinute).tokens >= SENDER_LIMIT.burst)
-          this.senders.delete(other);
-    }
+    forgetFull(this.senders, id, now, SENDER_LIMIT);
     const { taken, bucket } = take(this.senders.get(id), now, SENDER_LIMIT);
     this.senders.set(id, bucket);
     return taken;
   }
 
-  /** Pays for one permit request of this Channel. False when it has made too many. */
+  /**
+   * Pays for one permit request by an agent of `ownerPersonId`, from the owner's share and the
+   * Channel's budget together, or from neither. The owner is the Organization's immutable Person
+   * ID, so a renamed GitHub login does not get a second share.
+   */
+  takeHook(ownerPersonId: string, now = Date.now()): boolean {
+    forgetFull(this.owners, ownerPersonId, now, OWNER_LIMIT);
+    const { taken, bucket } = take(this.owners.get(ownerPersonId), now, OWNER_LIMIT);
+    if (!taken || !this.takeChannel(now)) return false;
+    this.owners.set(ownerPersonId, bucket);
+    return true;
+  }
+
+  /** Pays for one permit request of this Channel, whoever asks: `takeHook` also counts the owner. */
   takeChannel(now = Date.now()): boolean {
     const { taken, bucket } = take(this.channel, now, CHANNEL_LIMIT);
     this.channel = bucket;
     return taken;
   }
+}
+
+/** Makes room for `id` once there are too many buckets. */
+function forgetFull(
+  buckets: Map<string, UpdateBucket>,
+  id: string,
+  now: number,
+  limit: { burst: number; perMinute: number },
+): void {
+  if (buckets.size < MAX_BUCKETS || buckets.has(id)) return;
+  for (const [other, held] of buckets)
+    if (refillBucket(held, now, limit.burst, limit.perMinute).tokens >= limit.burst) buckets.delete(other);
 }
 
 function take(held: UpdateBucket | undefined, now: number, limit: { burst: number; perMinute: number }) {

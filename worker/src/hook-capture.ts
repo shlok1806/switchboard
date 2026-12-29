@@ -53,6 +53,12 @@ type TouchedFileRow = {
   last_seq: number;
 };
 
+/**
+ * The most files one Agent keeps on a linked Channel; past it, the one edited longest ago goes
+ * (owner decision, B4a-4a). An unlinked Channel has no such cap.
+ */
+export const MANAGED_TOUCHED_FILES = 5000;
+
 /** What the Hook Capture needs from the Channel that hosts it. */
 export interface HookCaptureHost {
   sql: SqlStorage;
@@ -202,13 +208,15 @@ export class HookCapture {
   /**
    * Records checked Events of Agent `agent` and gives them as recorded. One the Channel
    * already had is looked up with `known`; a linked Channel passes none, since that ID may be
-   * another Agent's Event. Synchronous, so it can run inside a transaction: one that rolls
-   * back must then `restore` what `remembered` gave before.
+   * another Agent's Event. `maxFiles` caps the Agent's touched files, which a linked Channel does.
+   * Synchronous, so it can run inside a transaction: one that rolls back must then `restore` what
+   * `remembered` gave before.
    */
   record(
     agent: AgentId,
     parsed: readonly HookEvent[],
     known: (id: string) => ChannelEvent | null = () => null,
+    maxFiles = Number.POSITIVE_INFINITY,
   ): ChannelEvent[] {
     // What the Agent did is about the Task it works on as the Events arrive (#56).
     const task = this.host.currentTask(agent);
@@ -224,7 +232,7 @@ export class HookCapture {
         ...(task === null ? {} : { task }),
         payload: event.payload,
       } as Parameters<HookCaptureHost["appendOnce"]>[1]);
-      if (stored?.type === "file.edit") this.touch(stored.actor, stored);
+      if (stored?.type === "file.edit") this.touch(stored.actor, stored, maxFiles);
       // Null means the Channel already had it: recorded either way.
       const kept = stored ?? known(event.id);
       if (kept !== null) events.push(kept);
@@ -281,8 +289,15 @@ export class HookCapture {
    * Counts a file edit. The row is written once per file per Agent, at its first edit,
    * since other machines need only which files (ADR 0037); its edit count and recency
    * are kept in memory while this object lives.
+   *
+   * Past `maxFiles`, those edited longest ago go from the table and from memory, however many an
+   * Agent already had. After an eviction the order is that of first edits, all the table knows.
    */
-  private touch(actor: ChannelEvent["actor"], event: Extract<ChannelEvent, { type: "file.edit" }>): void {
+  private touch(
+    actor: ChannelEvent["actor"],
+    event: Extract<ChannelEvent, { type: "file.edit" }>,
+    maxFiles: number,
+  ): void {
     if (actor.kind !== "agent") return;
     const known = this.touchedFiles(actor.agentId);
     const { path } = event.payload;
@@ -301,6 +316,9 @@ export class HookCapture {
     const file: TouchedFile = before
       ? { ...before, edits: before.edits + 1, lastEditedAt: event.at }
       : { path, edits: 1, firstEditedAt: event.at, lastEditedAt: event.at };
-    this.touched.set(actor.agentId, [file, ...known.filter((f) => f.path !== path)]);
+    const files = [file, ...known.filter((f) => f.path !== path)];
+    for (const { path: dropped } of files.splice(maxFiles))
+      this.host.sql.exec("DELETE FROM touched_files WHERE agent = ? AND path = ?", actor.agentId, dropped);
+    this.touched.set(actor.agentId, files);
   }
 }

@@ -104,6 +104,11 @@ export interface AdminAuditRecord {
   count?: number;
   lastTimestamp?: number;
 }
+/**
+ * Which audit records to read. `routine` are allowed frames and heartbeats, many and kept for less
+ * time; `decisions` are all others, every denial included.
+ */
+export type AuditView = "all" | "decisions" | "routine";
 export interface NativeMutation {
   actor: PersonActor;
   key: string;

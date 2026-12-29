@@ -4,10 +4,20 @@
  * the secret, which the stream proved once at admission (B4a-1 design, P3_IMPLEMENTATION_NOTES).
  * An execution's renewal ends when its credential rotates or is revoked (the generation moves
  * on); a Person's ends at the native session's own expiry and on directory disassociation.
+ *
+ * `ownerPersonId` is who owns the execution, from the Organization's own record. It never changes
+ * and authorizes nothing: it only says whose share of the Channel's frame budget pays. A
+ * subject without it still renews, but its frames are dropped.
  */
 export type LeaseSubject =
   | { kind: "person"; personId: string; githubId: string; sessionExpiresAt: number }
-  | { kind: "execution"; executionId: string; credentialId: string; credentialGeneration: number };
+  | {
+      kind: "execution";
+      executionId: string;
+      credentialId: string;
+      credentialGeneration: number;
+      ownerPersonId?: string;
+    };
 
 /** Authority-issued eligibility only. Content/control need their own decisions. */
 export interface StreamLease {
@@ -69,7 +79,11 @@ export function leaseSubject(value: unknown): value is LeaseSubject {
     );
   if (s.kind === "execution")
     return (
-      keys === "credentialGeneration,credentialId,executionId,kind" &&
+      (keys === "credentialGeneration,credentialId,executionId,kind" ||
+        (keys === "credentialGeneration,credentialId,executionId,kind,ownerPersonId" &&
+          typeof s.ownerPersonId === "string" &&
+          s.ownerPersonId.length > 0 &&
+          s.ownerPersonId.length <= 200)) &&
       typeof s.executionId === "string" &&
       s.executionId.length > 0 &&
       s.executionId.length <= 300 &&

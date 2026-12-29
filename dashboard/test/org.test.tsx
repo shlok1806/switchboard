@@ -148,6 +148,80 @@ describe("the Organization pages", () => {
     expect(within(table).getByText(/@carol/)).toBeTruthy();
   });
 
+  const auditTable = () => screen.findByRole("table", { name: "Audit records" });
+  const auditRows = async () =>
+    within(await auditTable())
+      .getAllByRole("row")
+      .slice(1);
+  const choose = (group: string, name: string) => fireEvent.click(within(screen.getByRole("group", { name: group })).getByRole("button", { name }));
+
+  it("open the audit log on decisions, newest first, with no routine record among them", async () => {
+    const source = open(`#/org/${A}/audit`);
+    const { items } = await source.audit(A, "decisions");
+    const rows = await auditRows();
+    expect(rows).toHaveLength(items.length);
+    const times = rows.map((row) => Date.parse(row.querySelector("time")?.dateTime ?? ""));
+    expect(times).toEqual([...times].sort((a, b) => b - a));
+    expect(within(await auditTable()).queryByText("frame.hook")).toBeNull();
+    // Far more routine records are newer than the oldest decision, and none push it out.
+    expect((await source.audit(A, "all")).items.some((r) => r.action === "organization.create")).toBe(false);
+    expect(within(await auditTable()).getByText("organization.create")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+    expect(screen.queryByText(/oldest/)).toBeNull();
+  });
+
+  it("show routine records in their own tab, and older ones when asked", async () => {
+    open(`#/org/${A}/audit`);
+    await auditTable();
+    choose("Records", "Routine");
+    await waitFor(async () => expect(await auditRows()).toHaveLength(100));
+    expect(within(await auditTable()).queryByText("Denied")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Decision" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    await waitFor(async () => expect(await auditRows()).toHaveLength(130));
+    expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+
+    // Another view starts over.
+    choose("Records", "All");
+    await waitFor(async () => expect(await auditRows()).toHaveLength(100));
+    choose("Records", "Decisions");
+    await waitFor(async () => expect((await auditRows()).length).toBeLessThan(20));
+    choose("Decision", "Denied");
+    for (const row of await auditRows()) expect(within(row).getByText("Denied")).toBeTruthy();
+  });
+
+  it("keep what is shown when older records fail to load, and can start again", async () => {
+    const source = open(`#/org/${A}/audit`);
+    await auditTable();
+    choose("Records", "Routine");
+    await waitFor(async () => expect(await auditRows()).toHaveLength(100));
+    const audit = vi.spyOn(source, "audit").mockRejectedValueOnce(new OrgError(400, "invalid_cursor"));
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    const alert = await screen.findByRole("alert");
+    expect(await auditRows()).toHaveLength(100);
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(audit.mock.calls.map((call) => call.slice(1))).toEqual([["routine", "100"], ["routine"]]);
+    fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
+    await waitFor(async () => expect(await auditRows()).toHaveLength(130));
+  });
+
+  it("drop an older page that arrives after the view changed", async () => {
+    const source = open(`#/org/${A}/audit`);
+    await auditTable();
+    choose("Records", "Routine");
+    await waitFor(async () => expect(await auditRows()).toHaveLength(100));
+    const late = await source.audit(A, "routine", "100");
+    let answer = (_: typeof late) => {};
+    vi.spyOn(source, "audit").mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    choose("Records", "Decisions");
+    await waitFor(async () => expect((await auditRows()).length).toBeLessThan(20));
+    answer(late);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(await auditTable()).queryByText("frame.hook")).toBeNull();
+  });
+
   it("ask to sign in when there is no native session", async () => {
     const source = new HttpOrgSource();
     vi.spyOn(source, "organizations").mockRejectedValue(new OrgError(401, "unauthenticated"));
@@ -157,6 +231,17 @@ describe("the Organization pages", () => {
 });
 
 describe("the live source", () => {
+  it("asks for one view of the audit log, and for older records by cursor", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ items: [], cursor: null, policyRevision: 1 })));
+    const source = new HttpOrgSource();
+    await source.audit(A, "decisions");
+    await source.audit(A, "routine", "a+b/c=");
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      `/api/m1/organizations/${A}/audit?view=decisions`,
+      `/api/m1/organizations/${A}/audit?view=routine&cursor=a%2Bb%2Fc%3D`,
+    ]);
+  });
+
   it("sends a change with its revision and an idempotency key, and reads a refusal's reason", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ error: { reason: "delegation_denied" } }), { status: 403 }));
     const source = new HttpOrgSource();

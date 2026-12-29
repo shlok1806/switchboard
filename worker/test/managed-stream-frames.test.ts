@@ -5,6 +5,7 @@
 import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentId, agentIdFor, type HookEvent } from "../../shared/src/index";
+import { MANAGED_TOUCHED_FILES } from "../src/hook-capture";
 import {
   CHANNEL_LIMIT,
   FrameLimits,
@@ -12,6 +13,7 @@ import {
   INBOUND_FRAMES,
   MAX_FRAME_CHARACTERS,
   MAX_WAITING_FRAMES,
+  OWNER_LIMIT,
   parseManagedFrame,
   SENDER_LIMIT,
 } from "../src/managed-frames";
@@ -1059,6 +1061,188 @@ describe("limits", () => {
     // Three hundred junk frames spent nothing of it: three hooks, three tokens, three permits.
     expect(spent.channel).toBe(3);
     expect(calls.count).toBe(3);
+  });
+});
+
+describe("an owner's share of the Channel's budget", () => {
+  const taken = (count: number, take: () => boolean) => Array.from({ length: count }, take).filter(Boolean).length;
+  const owners = (limits: FrameLimits) => (limits as unknown as { owners: Map<string, unknown> }).owners;
+
+  it("is a burst of 40 and then 240 a minute, 40% of the Channel's", () => {
+    const limits = new FrameLimits();
+    const now = 1_000_000;
+    expect(OWNER_LIMIT).toEqual({ burst: 40, perMinute: 240 });
+    expect(OWNER_LIMIT.burst / CHANNEL_LIMIT.burst).toBe(0.4);
+    expect(OWNER_LIMIT.perMinute / CHANNEL_LIMIT.perMinute).toBe(0.4);
+    expect(taken(100, () => limits.takeHook("a", now))).toBe(40);
+    expect(taken(100, () => limits.takeHook("a", now + 1000))).toBe(4);
+    // Others still have theirs, up to what the Channel has.
+    expect(taken(100, () => limits.takeHook("b", now + 1000))).toBe(40);
+    expect(taken(100, () => limits.takeHook("c", now + 1000))).toBe(100 - 40 + 10 - 4 - 40);
+  });
+
+  it("is spent together with the Channel's budget or not at all", () => {
+    const limits = new FrameLimits();
+    const now = 1_000_000;
+    // An owner over the share costs the Channel nothing.
+    expect(taken(500, () => limits.takeHook("a", now))).toBe(40);
+    expect(taken(500, () => limits.takeChannel(now))).toBe(60);
+    // And a Channel with nothing left costs an owner nothing.
+    expect(taken(50, () => limits.takeHook("b", now))).toBe(0);
+    // A second later the Channel has 10 again. Had the refusals cost it, this owner would have 4.
+    expect(taken(100, () => limits.takeHook("b", now + 1000))).toBe(10);
+  });
+
+  it("forgets only owners whose share is full again", () => {
+    const limits = new FrameLimits();
+    const now = 1_000_000;
+    for (let i = 0; i < 999; i++) limits.takeHook(`rested-${i}`, now + i * 100);
+    const later = now + 200_000;
+    taken(40, () => limits.takeHook("busy", later));
+    limits.takeHook("new", later);
+    expect([...owners(limits).keys()].sort()).toEqual(["busy", "new"]);
+    expect(limits.takeHook("busy", later)).toBe(false);
+  });
+
+  it("stops one owner's agents, whatever login they run under, and not another owner's", async () => {
+    const f = await subscribed();
+    // Two agents of the same Person, the second under another GitHub login.
+    const second = await secondAgent(f, "renamed");
+    await open(f, { token: f.credential });
+    await open(f, { token: second.credential });
+    const calls = await permits(f);
+    await inside(f, (object, state) => {
+      const owners = [f.targetId, second.agent].map(
+        (agent) => (attached(socketOf(state, agent)).managedSubject as { ownerPersonId?: string }).ownerPersonId,
+      );
+      expect(owners).toEqual([f.actor.personId, f.actor.personId]);
+      while (object.frameLimits.takeHook(f.actor.personId));
+    });
+    const before = await world(f);
+    await send(f, hook(f.targetId, edit("over")));
+    await send(f, hook(second.agent, edit("over")), second.agent);
+    expect(calls.count).toBe(0);
+    expect(await world(f)).toEqual(before);
+
+    // The same agent, once another member of the Workspace owns its run.
+    await runInDurableObject(f.org, (_object, state) => {
+      state.storage.sql.exec(
+        "UPDATE executions SET body=json_set(body, '$.ownerPersonId', ?) WHERE id=?",
+        f.recipient.personId,
+        second.executionId,
+      );
+    });
+    await inside(f, (_object, state) => socketOf(state, second.agent).close(1000, "reconnects"));
+    await open(f, { token: second.credential });
+    await send(f, hook(second.agent, edit("theirs")), second.agent);
+    await send(f, hook(f.targetId, edit("over")));
+    expect(await paths(f, second.agent)).toEqual(["theirs"]);
+    expect(await paths(f)).toEqual([]);
+    expect(calls.count).toBe(1);
+  });
+
+  it("is nobody's when the socket names no owner: the frame is dropped", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    const calls = await permits(f);
+    await inside(f, (_object, state) => {
+      const ws = socketOf(state, f.targetId);
+      const { managedSubject, ...rest } = attached(ws);
+      const { ownerPersonId: _, ...subject } = managedSubject as LeaseSubject & { kind: "execution" };
+      ws.serializeAttachment({ ...rest, managedSubject: subject });
+    });
+    const before = await world(f);
+    await send(f, hook(f.targetId, edit("x")));
+    expect(calls.count).toBe(0);
+    expect(await world(f)).toEqual(before);
+  });
+});
+
+describe("an agent's touched files on a linked Channel", () => {
+  /** `count` files already edited, `old-0` longest ago, as a table that was read again after an eviction. */
+  const edited = (f: Fixture, count: number) =>
+    inside(f, (object, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<?)
+         INSERT INTO touched_files SELECT ?, 'old-'||i, 1, 'then', 'then', i+1 FROM n`,
+        count - 1,
+        f.targetId,
+      );
+      object.hooks.touched.clear();
+    });
+  /** What the table and memory hold: they must agree. */
+  const kept = (f: Fixture, agent: AgentId = f.targetId) =>
+    inside(f, (object, state) => {
+      const stored = state.storage.sql
+        .exec<{ path: string }>("SELECT path FROM touched_files WHERE agent=?", agent)
+        .toArray()
+        .map(({ path }) => path);
+      const remembered = object.hooks.touchedFiles(agent).map(({ path }) => path);
+      expect([...remembered].sort()).toEqual([...stored].sort());
+      return remembered;
+    });
+
+  it("are at most 5,000: the 5,001st takes the place of the one edited longest ago", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    expect(MANAGED_TOUCHED_FILES).toBe(5000);
+    await edited(f, 4999);
+    await send(f, hook(f.targetId, edit("new-1")));
+    expect(await kept(f)).toHaveLength(5000);
+    // Edited again, so it is no longer the oldest, and nothing has to go.
+    await send(f, hook(f.targetId, edit("old-0")));
+    expect(await kept(f)).toHaveLength(5000);
+    await send(f, hook(f.targetId, edit("new-2"), edit("new-3")));
+    const files = await kept(f);
+    expect(files).toHaveLength(5000);
+    expect(files.slice(0, 4)).toEqual(["new-3", "new-2", "old-0", "new-1"]);
+    expect(files.at(-1)).toBe("old-3");
+    expect(files).not.toContain("old-1");
+    expect(files).not.toContain("old-2");
+  });
+
+  it("are cut to 5,000 at the first edit when there were more, and other agents keep theirs", async () => {
+    const f = await subscribed();
+    const second = await secondAgent(f);
+    await open(f, { token: f.credential });
+    await open(f, { token: second.credential });
+    await send(f, hook(second.agent, edit("old-0")), second.agent);
+    await edited(f, 5300);
+    await send(f, hook(f.targetId, edit("old-5299")));
+    const files = await kept(f);
+    expect(files).toHaveLength(5000);
+    expect(files[0]).toBe("old-5299");
+    expect(files.at(-1)).toBe("old-300");
+    expect(await kept(f, second.agent)).toEqual(["old-0"]);
+  });
+
+  it("are all still there when the frame that would drop one is rolled back", async () => {
+    const f = await subscribed();
+    await open(f, { token: f.credential });
+    await edited(f, 5000);
+    const before = await kept(f);
+    await inside(f, (_object, state) => {
+      state.storage.sql.exec(
+        "CREATE TRIGGER fail_commit BEFORE INSERT ON alarm_deadlines WHEN NEW.job='managed-outcomes' BEGIN SELECT RAISE(ABORT,'no room'); END",
+      );
+    });
+    const frame = hook(f.targetId, edit("new"));
+    await send(f, frame);
+    expect(await kept(f)).toEqual(before);
+    await inside(f, (_object, state) => void state.storage.sql.exec("DROP TRIGGER fail_commit"));
+    await send(f, frame);
+    expect(await kept(f)).toEqual(["new", ...before.slice(0, -1)]);
+  });
+
+  it("have no cap on a Channel that is not linked", async () => {
+    const f = await subscribed();
+    await edited(f, 5000);
+    await inside(f, (object) => {
+      const hooks = object.hooks as unknown as { receive(...args: unknown[]): { type: string } };
+      const frame = JSON.parse(hook(f.targetId, edit("new-1"), edit("new-2")));
+      expect(hooks.receive("alice", f.targetId, frame).type).toBe("hook.ack");
+    });
+    expect(await kept(f)).toHaveLength(5002);
   });
 });
 

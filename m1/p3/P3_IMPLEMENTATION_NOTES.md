@@ -2837,3 +2837,41 @@ Three more mutations, one per fix, each caught by exactly one test: the Relay's 
 **Second pass on M1-P3-85: GO** for pushing the feature branch. Findings 3, 4 and 5 are closed. Finding 1 is closed for loading other Agents' lists. It asked that the two open points be settled before the CLI streams to linked Channels (B4a-4a). No new finding.
 
 **Gate after the fixes** (`~/code/m1-logs/B4a-3/after-review/`). Every command exits 0. Worker 2553 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 259/259 and build. D5: only `managed-registration.test.ts` (R16) differs from bulletin.
+
+### B4a-4a part 1 — groundwork: audit log, touched-file cap, owner share
+
+Plan and owner decisions: `m1/p3/B4A4A_PLAN.md`. Nothing new is sent to or read from a managed socket.
+
+**Audit retention** (`worker/src/organization.ts`). One SQL expression, `ROUTINE_AUDIT`, says whether a row is routine: *allowed*, `channel.update.write`, on `frame.hook`, `frame.proxy` or `agent.heartbeat`. Both partial indexes and every query are built from it. All other rows are decisions, a denied frame and anything unplaceable included. Routine rows are kept 14 days, decisions 90.
+- Deleting a routine permit row after 14 days cannot break the proof an outcome needs: the Channel keeps an outcome for 24 hours at most.
+- `#pruneAudit` removes the oldest expired rows by index, routine first, within one shared limit: 100 per frame permit, mutation permit or change, and 1,000 more per alarm. A permit leads to at most 3 rows.
+- The alarm repeats after 60 s while expired rows remain, and otherwise after a day.
+
+**Reading the log.** Newest first, 100 a page, in the view `all`, `decisions` or `routine`. A record past its retention is not shown even before it is deleted. The cursor is signed, as before, and holds `before:<time>:<id>`. Two things broke paging on an outcome's ID: the UUID check, and a limit of 100 characters on any cursor's position (such IDs are longer; now 1,000).
+
+**Touched files.** `HookCapture.record` takes a cap, which only the linked Channel passes: 5,000. Past it, the files edited longest ago go from SQL and memory in the frame's transaction. An agent that already had more is cut at its next edit. A rollback restores both.
+- **Known limit:** the table keeps only each file's first edit (ADR 0037). After the Channel restarts, "longest ago" means first edited longest ago, so a file still in use can be dropped. Its next edit adds it again, with its count back at 1.
+
+**Owner share.** `FrameLimits.takeHook` pays from the owner's bucket (burst 40, then 240 a minute) and the Channel's (100 / 600) together, or from neither. The key is `ownerPersonId`, which `issueChannelLease` reads from the execution's record. It is kept inside the socket's lease subject, authorizes nothing and never comes from a frame. A subject without it still renews, and its frames are dropped.
+
+**Dashboard.** The audit page opens on Decisions, with Routine and All beside it, and "Load older". Changing the view starts over. Each action also shows its operation, which is what tells a frame from a heartbeat.
+
+**Measured in the Worker** (`~/code/m1-logs/b4a-4a-1/measure.log`), all indexes included, 6,000 rows added to 6,000:
+
+| Source | Rows | Bytes per row |
+|---|---|---|
+| Frame (permit and outcome) | 2 | 1,756 |
+| Heartbeat (two permits and one outcome) | 3 | 1,359 |
+
+The plan estimated 1,650. Without the three new indexes a frame's row takes 1,548. One agent active 8 hours a day, once frames are batched (at most 4 a minute), adds 6,720 rows or about 10.7 MB a day: about 150 MB over 14 days. A page of 100 reads 100 rows of a 12,000-row log, or 200 in the `all` view.
+
+**Differences from the plan.**
+- A denied frame or heartbeat is not routine (owner change 1). The plan's first list went by operation alone.
+- The method is `takeHook(owner)`. `takeChannel()` stays as the Channel's half of it, so no existing test changes.
+- `ownerPersonId` is inside `managedSubject`, not a field of its own on the attachment, whose exact keys existing tests pin.
+- `AuditView` is in `shared/src/m1.ts`, because the Dashboard needs it too.
+- The Dashboard's filter for allowed and denied calls its first option "Any", since "All" is now a view.
+
+**Tests.** New `worker/test/managed-audit.test.ts` (13), 9 more in `managed-stream-frames.test.ts` and 5 more in `dashboard/test/org.test.tsx`. No existing case was edited.
+
+**Mutations** (`~/code/m1-logs/b4a-4a-1/mutants.log`). 30, in scratch copies, covering all 8 of the plan's checks. All 30 fail a test. One survived at first, the owner's share spent when the Channel refuses, because the test waited until the share had refilled. The test now waits one second.

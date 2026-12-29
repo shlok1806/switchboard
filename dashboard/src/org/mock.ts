@@ -13,6 +13,7 @@ import type {
   AgentExecution,
   AgentGrant,
   AgentPrincipal,
+  AuditView,
   MembershipInvitation,
   NativeOrganization,
   NativeWorkspace,
@@ -36,6 +37,9 @@ const MANAGER = [
 ];
 const DELEGABLE = CONTRIBUTOR;
 const ROLE_ACTIONS: Record<WorkspaceRole, string[]> = { manager: MANAGER, contributor: CONTRIBUTOR, viewer: VIEW };
+
+/** What the Worker calls routine (worker/src/organization.ts), when allowed. */
+const ROUTINE = ["frame.hook", "frame.proxy", "agent.heartbeat"];
 
 const T0 = Date.parse("2026-12-14T09:00:00.000Z");
 const HOUR = 3_600_000;
@@ -138,6 +142,22 @@ function seed(): World {
   log(T0 + 5 * HOUR, "agent.grant.manage", "deny", "delegation_denied", { kind: "principal", id: helper.id }, p.bob.personId, ops);
   log(T0 + 6 * HOUR, "workspace.read", "deny", "resource_denied", undefined, p.bob.personId, fin);
   log(T0 + 7 * HOUR, "agent.execution.revoke", "allow", "execution revoked", { kind: "execution", id: `${A}:exec-1` });
+  // What a run leaves behind while it works: far more than the decisions above, and later.
+  const routine = Array.from({ length: 130 }, (_, i): AdminAuditRecord => {
+    const exec = `${A}:exec-1`;
+    return {
+      id: `routine-${i + 1}`,
+      timestamp: T0 + 6 * HOUR + i * 30_000,
+      requestId: `req-routine-${i + 1}`,
+      actor: { kind: "execution", executionId: exec, principalId: helper.id, workspaceId: ops },
+      action: "channel.update.write",
+      resource: { kind: "workspace", organizationId: A, id: ops, targetId: exec, operation: i % 3 === 0 ? "agent.heartbeat" : "frame.hook" },
+      decision: "allow",
+      outcome: "committed",
+      reason: "permit_issued",
+      policyRevision: audit.length,
+    };
+  });
   return {
     revision: { [A]: audit.length, [B]: 3 },
     orgs: [
@@ -254,7 +274,7 @@ function seed(): World {
         credentialGeneration: 1,
       },
     ],
-    audit,
+    audit: [...audit, ...routine],
   };
 }
 
@@ -603,11 +623,17 @@ export class MockOrgSource implements OrgSource {
     e.endedAt = Date.now();
     this.record(w.organizationId, "agent.execution.revoke", "allow", "execution revoked", e.workspaceId, { kind: "execution", id: e.id });
   }
-  async audit(orgId: string) {
+  async audit(orgId: string, view: AuditView, cursor?: string) {
     this.org(orgId);
     if (!this.admin(orgId)) throw new OrgError(404, "resource_denied");
-    const items = this.world.audit.filter((r) => r.resource.organizationId === orgId).sort((a, b) => b.timestamp - a.timestamp);
+    // As the Worker: a denial is a decision, whatever was denied.
+    const routine = (r: AdminAuditRecord) => r.decision === "allow" && ROUTINE.includes(r.resource.operation ?? "");
+    const all = this.world.audit
+      .filter((r) => r.resource.organizationId === orgId && (view === "all" || routine(r) === (view === "routine")))
+      .sort((a, b) => b.timestamp - a.timestamp);
+    const from = Number(cursor ?? 0);
+    const items = all.slice(from, from + 100);
     const people = items.flatMap((r) => [...("personId" in r.actor ? [r.actor.personId] : []), ...(r.target?.kind === "person" ? [r.target.id] : [])]);
-    return this.page(items, orgId, this.profiles(people));
+    return { ...this.page(items, orgId, this.profiles(people)), cursor: all.length > from + 100 ? String(from + 100) : null };
   }
 }

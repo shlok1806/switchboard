@@ -1,11 +1,14 @@
 import { SESSION_COOKIE } from "../../shared/src/index";
-import type { OrganizationCommand } from "../../shared/src/m1";
+import type { AuditView, OrganizationCommand } from "../../shared/src/m1";
 import { channelRepo, devMode, readCookie, readNativeActor, sessionSecret } from "./auth";
 import { handleExecutionApi, isExecutionPath } from "./execution-api";
-import { canonical } from "./organization";
+import { AUDIT_PAGE, AUDIT_VIEWS, canonical } from "./organization";
 import { workspaceParent } from "./policy";
 import { authorityRequest } from "./policy-permits";
 import { signPayload, tokenHash, verifyPayload } from "./session";
+
+/** The longest place a cursor may name: an audit record's ID names its Channel, permit and outcome. */
+const MAX_CURSOR_POSITION = 1000;
 
 /** Native administration only. No Channel content or P2/P3 action is exposed here. */
 export async function handleWorkspaceApi(request: Request, url: URL, env: Env): Promise<Response> {
@@ -42,7 +45,7 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         cursor?.kind !== "m1-cursor" ||
         cursor.scope !== scope ||
         typeof cursor.after !== "string" ||
-        cursor.after.length > 100 ||
+        cursor.after.length > MAX_CURSOR_POSITION ||
         typeof cursor.exp !== "number" ||
         cursor.exp * 1000 <= Date.now()
       )
@@ -221,14 +224,19 @@ export async function handleWorkspaceApi(request: Request, url: URL, env: Env): 
         return value ? reply({ value, policyRevision: revision, requestId }) : error(404, "resource_denied");
       }
       if (sub === "audit" && collection === "organizations") {
-        if (after && !/^\d+:[0-9a-f-]{36}$/.test(after)) return error(400, "invalid_cursor");
-        const records = await org.auditRecords(actor, Number(after.split(":")[0] || 0), after.split(":")[1] ?? "");
+        // The cursors of the older oldest-first log (`<time>:<id>`) fail here too.
+        const position = /^before:(\d{1,15}):(.+)$/s.exec(after);
+        if (after && !position?.[2]) return error(400, "invalid_cursor");
+        const views = url.searchParams.getAll("view");
+        const view = (views[0] ?? "all") as AuditView;
+        if (views.length > 1 || !AUDIT_VIEWS.includes(view)) return error(400, "invalid_view");
+        const records = await org.auditRecords(actor, {
+          view,
+          ...(position?.[2] ? { before: { timestamp: Number(position[1]), id: position[2] } } : {}),
+        });
         if (!records) return error(404, "resource_denied");
-        const response = await page(
-          records,
-          records.length === 100 ? `${records.at(-1)?.timestamp}:${records.at(-1)?.id}` : null,
-          revision,
-        );
+        const last = records.length === AUDIT_PAGE ? records.at(-1) : undefined;
+        const response = await page(records, last ? `before:${last.timestamp}:${last.id}` : null, revision);
         // P4: names for the People in the records, once the Organization has authorized the read.
         const ids = records.flatMap((r) => [
           ...(r.actor.kind === "person" ? [r.actor.personId] : []),

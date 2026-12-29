@@ -9,6 +9,7 @@ import type {
   AgentExecution,
   AgentGrant,
   AgentPrincipal,
+  AuditView,
   MembershipInvitation,
   NativeOrganization,
   NativeWorkspace,
@@ -143,7 +144,8 @@ export interface OrgSource {
   ): Promise<void>;
   revokeGrant(workspaceId: string, principalId: string, revision: number): Promise<void>;
   revokeExecution(executionId: string, revision: number): Promise<void>;
-  audit(orgId: string, cursor?: string): Promise<Page<AdminAuditRecord>>;
+  /** One page of the audit log, newest first; its cursor leads to the older ones. */
+  audit(orgId: string, view: AuditView, cursor?: string): Promise<Page<AdminAuditRecord>>;
 }
 
 /** The live Worker, signed in with the native session cookie. */
@@ -267,8 +269,8 @@ export class HttpOrgSource implements OrgSource {
   async revokeExecution(executionId: string, revision: number) {
     await this.call(`/executions/${encodeURIComponent(executionId)}`, { method: "DELETE", revision });
   }
-  audit(orgId: string, cursor?: string) {
-    const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  audit(orgId: string, view: AuditView, cursor?: string) {
+    const q = `?view=${view}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
     return this.call<Page<AdminAuditRecord>>(`/organizations/${encodeURIComponent(orgId)}/audit${q}`);
   }
 }

@@ -3,7 +3,7 @@
  * and invitations, its agents and its audit log. Each page shows what the Worker lets you see
  * and offers the changes your role allows; the Worker still decides every change.
  */
-import type { AdminAuditRecord, AgentPrincipal, NativeOrganization, OrganizationRole, WorkspaceRole } from "@shared/m1";
+import type { AdminAuditRecord, AgentPrincipal, AuditView, NativeOrganization, OrganizationRole, WorkspaceRole } from "@shared/m1";
 import { type FormEvent, type ReactNode, useCallback, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Segmented } from "@/components/atoms/Segmented";
@@ -548,31 +548,95 @@ async function myPersonId(source: ReturnType<typeof useOrgSource>, _org: string)
 
 /* ── Audit log ──────────────────────────────────────────────────── */
 
-/** The audit log is read oldest first; this many pages are loaded, then shown newest first. */
-const AUDIT_PAGES = 10;
+const AUDIT_VIEWS: { value: AuditView; label: string }[] = [
+  { value: "decisions", label: "Decisions" },
+  { value: "routine", label: "Routine" },
+  { value: "all", label: "All" },
+];
+type DecisionFilter = "all" | "allow" | "deny";
 
 export function AuditPage({ org }: { org: string }) {
-  const source = useOrgSource();
   const [meta] = useOrganization(org);
+  // Decisions first: the records of agents at work outnumber them by far.
+  const [view, setView] = useState<AuditView>("decisions");
+  const [filter, setFilter] = useState<DecisionFilter>("all");
+  return (
+    <Page>
+      <OrgHead
+        org={meta}
+        title="Audit log"
+        facts={[
+          view === "routine"
+            ? "Frames and heartbeats of agents at work, kept for 14 days"
+            : "Every material decision, allowed or denied, with the policy revision it was made under",
+        ]}
+        actions={
+          <>
+            <Segmented label="Records" value={view} onChange={setView} options={AUDIT_VIEWS} />
+            {/* Routine records are all allowed: a denial is a decision. */}
+            {view !== "routine" && (
+              <Segmented
+                label="Decision"
+                value={filter}
+                onChange={setFilter}
+                options={[
+                  { value: "all", label: "Any" },
+                  { value: "allow", label: "Allowed" },
+                  { value: "deny", label: "Denied" },
+                ]}
+              />
+            )}
+          </>
+        }
+      />
+      {/* A new view starts over, and an answer for the view before it goes nowhere. */}
+      <AuditRecords key={`${org} ${view}`} org={org} view={view} filter={view === "routine" ? "all" : filter} />
+    </Page>
+  );
+}
+
+/** One view of the audit log, newest first, and the older pages asked for so far. */
+function AuditRecords({ org, view, filter }: { org: string; view: AuditView; filter: DecisionFilter }) {
+  const source = useOrgSource();
   const [workspaces] = useLoad(() => source.workspaces(org).catch(() => null), [source, org]);
-  const [loaded, reload] = useLoad(async () => {
-    const pages: Listing<AdminAuditRecord>[] = [await source.audit(org)];
-    let cursor = pages[0]?.cursor;
-    while (cursor && pages.length < AUDIT_PAGES) {
-      const next = await source.audit(org, cursor);
-      pages.push(next);
-      cursor = next.cursor;
+  const [newest, reload] = useLoad(() => source.audit(org, view), [source, org, view]);
+  const [older, setOlder] = useState<Listing<AdminAuditRecord>[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<Error | null>(null);
+  if (newest.state === "loading") return <Loading what="the audit log" />;
+  if (newest.state === "error")
+    return isDenied(newest.error) ? (
+      <Denied whole what="the audit log">
+        Only the Organization's owners and admins read its audit log.
+      </Denied>
+    ) : (
+      <LoadError error={newest.error} retry={reload} />
+    );
+
+  const pages = [newest.value, ...older];
+  const cursor = pages.at(-1)?.cursor;
+  const loadOlder = async () => {
+    if (!cursor) return;
+    setBusy(true);
+    setFailed(null);
+    try {
+      const next = await source.audit(org, view, cursor);
+      setOlder((held) => [...held, next]);
+    } catch (error) {
+      setFailed(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      setBusy(false);
     }
-    return {
-      records: pages.flatMap((p) => p.items).sort((a, b) => b.timestamp - a.timestamp || b.id.localeCompare(a.id)),
-      profiles: Object.assign({}, ...pages.map((p) => p.profiles ?? {})) as Profiles,
-      more: Boolean(cursor),
-    };
-  }, [source, org]);
-  const [filter, setFilter] = useState<"all" | "allow" | "deny">("all");
+  };
+  // A place in the log is good for ten minutes, so after a failure it starts again at the newest.
+  const restart = () => {
+    setOlder([]);
+    setFailed(null);
+    reload();
+  };
   const names = new Map(workspaces.state === "ready" && workspaces.value ? workspaces.value.items.map((w) => [w.id, w.name]) : []);
-  const profiles = loaded.state === "ready" ? loaded.value.profiles : {};
-  const records = loaded.state === "ready" ? loaded.value.records.filter((r) => filter === "all" || r.decision === filter) : [];
+  const profiles: Profiles = Object.assign({}, ...pages.map((p) => p.profiles ?? {}));
+  const records = pages.flatMap((p) => p.items).filter((r) => filter === "all" || r.decision === filter);
   const who = (r: AdminAuditRecord) =>
     r.actor.kind === "person"
       ? personName(profiles, r.actor.personId)
@@ -586,65 +650,39 @@ export function AuditPage({ org }: { org: string }) {
   };
 
   return (
-    <Page>
-      <OrgHead
-        org={meta}
-        title="Audit log"
-        facts={["Every material decision, allowed or denied, with the policy revision it was made under"]}
-        actions={
-          <Segmented
-            label="Decision"
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: "all", label: "All" },
-              { value: "allow", label: "Allowed" },
-              { value: "deny", label: "Denied" },
-            ]}
-          />
-        }
-      />
-      {loaded.state === "loading" && <Loading what="the audit log" />}
-      {loaded.state === "error" &&
-        (isDenied(loaded.error) ? (
-          <Denied whole what="the audit log">
-            Only the Organization's owners and admins read its audit log.
-          </Denied>
-        ) : (
-          <LoadError error={loaded.error} retry={reload} />
+    <>
+      <Table label="Audit records" head={["When", "Who", "Action", "On", "Decision", "Why", "Rev."]}>
+        {records.map((r) => (
+          <Row key={r.id}>
+            <Cell className="text-small whitespace-nowrap text-ink-3">
+              <time dateTime={new Date(r.timestamp).toISOString()} title={new Date(r.timestamp).toLocaleString()}>
+                {when(r.timestamp)}
+              </time>
+            </Cell>
+            <Cell>{who(r)}</Cell>
+            <Cell>
+              <code className="text-small">{r.action}</code>
+              {r.resource.operation && <span className="text-small text-ink-3"> {r.resource.operation}</span>}
+            </Cell>
+            <Cell className="text-small text-ink-2">
+              {on(r)}
+              {r.count && r.count > 1 ? ` ×${r.count}` : ""}
+            </Cell>
+            <Cell>
+              <Tag tone={r.decision === "deny" ? "ink" : "plain"}>{r.decision === "deny" ? "Denied" : "Allowed"}</Tag>
+            </Cell>
+            <Cell className="text-small text-ink-3">{r.reason.replaceAll("_", " ")}</Cell>
+            <Cell className="text-small text-ink-3 tabular-nums">{r.policyRevision}</Cell>
+          </Row>
         ))}
-      {loaded.state === "ready" && (
-        <>
-          {loaded.value.more && (
-            <p className="text-small text-ink-3">Showing the oldest {loaded.value.records.length} records the log keeps; newer ones exist.</p>
-          )}
-          <Table label="Audit records" head={["When", "Who", "Action", "On", "Decision", "Why", "Rev."]}>
-            {records.map((r) => (
-              <Row key={r.id}>
-                <Cell className="text-small whitespace-nowrap text-ink-3">
-                  <time dateTime={new Date(r.timestamp).toISOString()} title={new Date(r.timestamp).toLocaleString()}>
-                    {when(r.timestamp)}
-                  </time>
-                </Cell>
-                <Cell>{who(r)}</Cell>
-                <Cell>
-                  <code className="text-small">{r.action}</code>
-                </Cell>
-                <Cell className="text-small text-ink-2">
-                  {on(r)}
-                  {r.count && r.count > 1 ? ` ×${r.count}` : ""}
-                </Cell>
-                <Cell>
-                  <Tag tone={r.decision === "deny" ? "ink" : "plain"}>{r.decision === "deny" ? "Denied" : "Allowed"}</Tag>
-                </Cell>
-                <Cell className="text-small text-ink-3">{r.reason.replaceAll("_", " ")}</Cell>
-                <Cell className="text-small text-ink-3 tabular-nums">{r.policyRevision}</Cell>
-              </Row>
-            ))}
-          </Table>
-          {records.length === 0 && <p className="text-small text-ink-3">No records match.</p>}
-        </>
+      </Table>
+      {records.length === 0 && <p className="text-small text-ink-3">{cursor ? "No records match among those loaded." : "No records match."}</p>}
+      {failed && <LoadError error={failed} retry={restart} />}
+      {cursor && (
+        <Button className="self-start" busy={busy} onClick={loadOlder}>
+          Load older
+        </Button>
       )}
-    </Page>
+    </>
   );
 }
