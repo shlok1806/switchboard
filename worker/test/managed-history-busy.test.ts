@@ -149,16 +149,18 @@ const store = (f: Fixture, events: Stored[]) =>
       );
     }
   });
-/** `count` presence Events by these agents in turn, all at one time. */
-const fill = (f: Fixture, list: readonly Run[], count: number, at = Date.now()) =>
+/** `count` Events of one type, presence unless it says otherwise, by these agents in turn, all at one time. */
+const fill = (f: Fixture, list: readonly Run[], count: number, at = Date.now(), type = "presence", name = "fill") =>
   insideFrames(f, (_object, state) => {
     state.storage.sql.exec(
       `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?)
        INSERT INTO events (id,at,type,actor,payload,actor_kind,actor_id)
-       SELECT 'fill-' || i, ?, 'presence', json_object('kind','agent','agentId',a.value), '{"presence":"live"}', 'agent', a.value
+       SELECT ? || '-' || i, ?, ?, json_object('kind','agent','agentId',a.value), '{"presence":"live"}', 'agent', a.value
        FROM n JOIN json_each(?) a ON a.key = n.i % ?`,
       count,
+      name,
       new Date(at).toISOString(),
+      type,
       JSON.stringify(list.map((run) => run.agent)),
       list.length,
     );
@@ -698,10 +700,11 @@ describe("the Organization's answer about running agents", () => {
   });
 });
 
-// Which rows the Channel's SQL returns. Each kind of hidden row comes in more than the 10,000 that one read
-// may return, or read, before it gives up with a 503.
+// Which rows the Channel's SQL returns. The nearest 10,000 Events are walked, and a search goes on from there
+// (`managedEventWindow`). Each kind of hidden row comes in so many that either part alone meets more than the
+// 10,000 that one read may return before it gives up with a 503.
 
-const MANY = 10_500;
+const MANY = 20_500;
 interface Kind {
   type?: string;
   /** Who the Event names. Without either, the Channel itself. */
@@ -777,15 +780,19 @@ async function metered(f: Fixture, work: () => Promise<unknown>) {
   });
   await work();
   await swap(() => original);
-  return {
-    statements: ran.map(({ statement }) => statement),
-    rowsRead: ran.reduce((sum, { cursor }) => sum + cursor.rowsRead, 0),
-  };
+  const reads = ran.map(({ statement, cursor }) => ({ statement, rowsRead: cursor.rowsRead }));
+  return { reads, statements: reads.map(({ statement }) => statement), rowsRead: total(reads) };
 }
+type Read = { statement: string; rowsRead: number };
+const total = (reads: readonly Read[]) => reads.reduce((sum, { rowsRead }) => sum + rowsRead, 0);
 const readsEvents = (statement: string) => /\bevents\b/.test(statement);
+/** The rows read by the statements on Events. A lookup in the list of running agents or of stamps counts too. */
+const eventRows = (reads: readonly Read[]) => total(reads.filter(({ statement }) => readsEvents(statement)));
+/** Whether it walks the nearest Events, hidden ones too, and marks those that are visible. */
+const isNear = ({ statement }: Read) => statement.includes("AS shown");
 
 describe("a page of a Channel with more Events than one read may return", () => {
-  it("B12 answers past 10,500 `tool.call` Events by a running agent", async () => {
+  it("B12 answers past 20,500 `tool.call` Events by a running agent", async () => {
     const f = await channel();
     const { agent } = by((await running(f, [{}]))[0]);
     await put(f, "old update", { agent, task: 7 });
@@ -804,25 +811,45 @@ describe("a page of a Channel with more Events than one read may return", () => 
       expect(ids(await page(f, f.token, query)), query).toEqual(expected);
   });
 
-  it.each([
-    ["agent=", ofAgent(named("asked")), ["update", "wake"]],
-    ["task=", "source=stored&task=7", ["update"]],
-    ["type=wake", "type=wake", ["wake"]],
-  ])(
-    "B13 answers `%s` past 10,500 readable Updates by another running agent about another Task",
-    async (_filter, query, names) => {
-      const f = await channel();
-      const [asked, other] = (await running(f, [{ agent: named("asked") }, {}])).map(by);
-      await put(f, "old update", { agent: asked?.agent, task: 7 });
-      await put(f, "old wake", { agent: asked?.agent, type: "wake" });
-      await put(f, "other", { agent: other?.agent, task: 8, count: MANY });
-      await put(f, "new update", { agent: asked?.agent, task: 7 });
-      await put(f, "new wake", { agent: asked?.agent, type: "wake" });
-      const expected = ["old", "new"].flatMap((age) => names.map((name) => `${age} ${name}`));
-      expect(ids(await page(f, f.token, query))).toEqual(expected);
-      expect((await page(f, f.token, "source=stored&tail=1000")).events).toHaveLength(1000);
-    },
-  );
+  const readable = "readable Updates by another running agent about another Task";
+  it.each<[string, string, string, string[], HistoryIndex | undefined, string]>([
+    ["agent=", readable, ofAgent(named("asked")), ["update", "wake"], undefined, "update"],
+    ["task=", readable, "source=stored&task=7", ["update"], undefined, "update"],
+    ["type=wake", readable, "type=wake", ["wake"], undefined, "update"],
+    // Then both parts of the read pass the table, and only the filter leaves the other rows out.
+    [
+      "agent=",
+      `${readable}, its index too large`,
+      ofAgent(named("asked")),
+      ["update", "wake"],
+      "events_by_agent",
+      "update",
+    ],
+    ["task=", `${readable}, its index too large`, "source=stored&task=7", ["update"], "events_by_task", "update"],
+    ["type=wake", "presence Events, its index too large", "type=wake", ["wake"], "events_wakes", "presence"],
+  ])("B13 answers `%s` past 20,500 %s", async (_filter, _others, query, names, tooLarge, type) => {
+    const f = await channel();
+    const [asked, other] = (await running(f, [{ agent: named("asked") }, {}])).map(by);
+    await put(f, "old update", { agent: asked?.agent, task: 7 });
+    await put(f, "old wake", { agent: asked?.agent, type: "wake" });
+    await put(f, "other", { agent: other?.agent, task: 8, type, count: MANY });
+    await put(f, "new update", { agent: asked?.agent, task: 7 });
+    await put(f, "new wake", { agent: asked?.agent, type: "wake" });
+    if (tooLarge) await without(f, { tooLarge: [tooLarge] });
+    const expected = ["old", "new"].flatMap((age) => names.map((name) => `${age} ${name}`));
+    expect(ids(await page(f, f.token, query))).toEqual(expected);
+    expect((await page(f, f.token, "source=stored&tail=1000")).events).toHaveLength(1000);
+  });
+
+  it("B13 answers `agent=&task=` past 20,500 readable Updates by the same agent about another Task", async () => {
+    const f = await channel();
+    const { agent } = by((await running(f, [{}]))[0]);
+    await put(f, "old", { agent, task: 7 });
+    await put(f, "other", { agent, task: 8, count: MANY });
+    await put(f, "new", { agent, task: 7 });
+    expect(ids(await page(f, f.token, `${ofAgent(agent)}&task=7`))).toEqual(["old", "new"]);
+    expect((await page(f, f.token, `${ofAgent(agent)}&limit=1000`)).events).toHaveLength(1000);
+  });
 
   const ended = named("ended");
   it.each<[string, (f: Fixture, run: Run) => Kind]>([
@@ -837,7 +864,7 @@ describe("a page of a Channel with more Events than one read may return", () => 
         stamp: { author: executionId, workspace: `${f.organizationId}:${crypto.randomUUID()}` },
       }),
     ],
-  ])("B14 answers past 10,500 hidden rows: %s", async (_kind, hidden) => {
+  ])("B14 answers past 20,500 hidden rows: %s", async (_kind, hidden) => {
     const f = await channel();
     const [over, run] = await running(f, [{ agent: ended, execution: { status: "ended" } }, {}]);
     await associate(f, over ? [over] : [], 0);
@@ -852,7 +879,7 @@ describe("a page of a Channel with more Events than one read may return", () => 
     expect(ids(await page(f, f.token, ofAgent(ended)))).toEqual([]);
   });
 
-  it("B15 answers past 10,500 stamped Updates of an agent revoked for good", async () => {
+  it("B15 answers past 20,500 stamped Updates of an agent revoked for good", async () => {
     const f = await channel();
     const [revoked, run] = (await runs(f, [{ principal: { status: "revoked" } }, {}])).map(by);
     const readable = { agent: run?.agent, stamp: { author: run?.executionId ?? "" } };
@@ -872,7 +899,7 @@ describe("a page of a Channel with more Events than one read may return", () => 
     ["alone", false],
     ["beside another running agent", true],
   ])(
-    "B16 answers past 10,500 unstamped wakes of an agent revoked for good whose run is still active on the Channel: %s",
+    "B16 answers past 20,500 unstamped wakes of an agent revoked for good whose run is still active on the Channel: %s",
     async (_how, beside) => {
       const f = await channel();
       const [revoked, other] = (await running(f, [{ principal: { status: "revoked" } }, ...(beside ? [{}] : [])])).map(
@@ -909,6 +936,50 @@ describe("a page of a Channel with more Events than one read may return", () => 
   });
 });
 
+describe("a page behind rows that nobody sees", () => {
+  /** Wakes from a running agent's earlier run: the SQL returns them, and the Organization's answer hides them. */
+  const early = ({ agent }: Run, count: number): Kind => ({
+    agent,
+    type: "wake",
+    at: -2 * RUNNING_FOR,
+    count,
+  });
+
+  it("B28 looks through more at a time after such rows", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    if (!run) throw new Error("no run");
+    const own = { agent: run.agent, stamp: { author: run.executionId } };
+    await put(f, "older", own);
+    await put(f, "newer", own);
+    for (let block = 0; block < 10; block++) {
+      await put(f, `call ${block} before`, { agent: run.agent, type: "tool.call", count: 499 });
+      await put(f, `wake ${block}`, early(run, 1));
+      await put(f, `call ${block} after`, { agent: run.agent, type: "tool.call", count: 500 });
+    }
+    const asked: (string | undefined)[] = [];
+    await intercept(f, ({ resource: { operation } }) => void asked.push(operation));
+    const result = await page(f, f.token, "source=stored&tail=1");
+    expect(ids(result)).toEqual(["newer"]);
+    expect(result.more).toBe(true);
+    expect(asked.filter((operation) => operation === "history.author")).toHaveLength(4);
+  });
+
+  it("B29 refuses a page rather than end it where the last rows it may take end", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    if (!run) throw new Error("no run");
+    await put(f, "readable", { agent: run.agent, stamp: { author: run.executionId } });
+    await put(f, "earlier", early(run, 1000));
+    await put(f, "foreign", { person: "alice", type: "tool.call", count: 500 });
+    await put(f, "late", early(run, 9500));
+    // The search after the walk may take 500 more, and finds 500: that is not the end of the history.
+    const response = await get(f, f.token, "source=stored&tail=1000");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, reason: "managed_read_unavailable" });
+  });
+});
+
 describe("which rows a page shows, whatever else is stored", () => {
   it("counts as refused the authors that an answer leaves out, and none when there is no answer", async () => {
     const f = await channel();
@@ -940,7 +1011,11 @@ describe("which rows a page shows, whatever else is stored", () => {
     ]);
   });
 
-  it("B18 gives the same bytes with and without hidden rows of every kind", async () => {
+  it.each([
+    ["of every kind", 0],
+    // Then the walk of the nearest Events ends before the first of the others, and the search finds them all.
+    ["of every kind, and 20,000 more at both ends", 10_000],
+  ])("B18 gives the same bytes with and without hidden rows %s", async (_which, more) => {
     const f = await channel();
     const made = await running(f, [
       { agent: named("one") },
@@ -986,10 +1061,18 @@ describe("which rows a page shows, whatever else is stored", () => {
       ["the last wake", { agent: one.agent, type: "wake" }],
     ];
     let count = 0;
+    const atOneEnd = async () => {
+      if (more === 0) return;
+      await put(f, `hidden calls ${count}`, { ...own, type: "tool.call", count: more });
+      await put(f, `hidden wakes ${count}`, { agent: over.agent, task: 7, type: "wake", count: more });
+      count += 2 * more;
+    };
+    await atOneEnd();
     for (const [name, kind] of visible) {
       for (const other of hidden) await put(f, `hidden ${count++}`, other);
       await put(f, name, kind);
     }
+    await atOneEnd();
     const all = visible.map(([name]) => name);
     const ofOne = all.filter((name) => !["of an ended run", "a Person's"].includes(name));
     const queries: [string, string[]][] = [
@@ -1044,14 +1127,23 @@ describe("which rows a page shows, whatever else is stored", () => {
     return read;
   }
   it.each([
-    [3, 14],
+    [3, 14, 0],
     // Then one page takes several windows, and each scan alone would fill the first.
-    [1000, 2400],
+    [1000, 2400, 0],
+    // The walk of the nearest 10,000 Events ends inside them.
+    [1000, 2400, 9000],
+    // It ends in front of them, and the search with its two scans finds them all.
+    [1000, 2400, 10_000],
+    // Then neither scan fills its window, but the two together do.
+    [1000, 1400, 10_000],
   ])(
-    "B19 returns every row once and in order when Updates, wakes and presence alternate, in pages of %i",
-    async (limit, count) => {
+    "B19 returns every row once and in order when Updates, wakes and presence alternate, in pages of %i: %i rows between two times %i hidden ones",
+    async (limit, count, hidden) => {
       const f = await channel();
       const { agent } = by((await running(f, [{}]))[0]);
+      const foreign = async (name: string) =>
+        hidden > 0 && (await put(f, name, { person: "alice", type: "tool.call", count: hidden }));
+      await foreign("before");
       await insideFrames(f, (_object, { storage: { sql } }) => {
         // Every fourth is from before the run: the SQL returns it, and nobody sees it.
         sql.exec(
@@ -1066,6 +1158,7 @@ describe("which rows a page shows, whatever else is stored", () => {
           agent,
         );
       });
+      await foreign("after");
       const visible = Array.from({ length: count }, (_, index) => index)
         .filter((index) => index % 4 !== 3)
         .map((index) => `row-${index}`);
@@ -1137,8 +1230,72 @@ describe("which rows a page shows, whatever else is stored", () => {
   });
 });
 
+describe("a page put together from slices of the nearest Events", () => {
+  /** `count` Events by this agent, oldest first: wakes, which are visible, or calls, which nobody sees. */
+  const mixed = (f: Fixture, { agent }: Run, count: number, shown: string) =>
+    insideFrames(
+      f,
+      (_object, { storage: { sql } }) =>
+        void sql.exec(
+          `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?)
+           INSERT INTO events (id,at,type,actor,payload,actor_kind,actor_id)
+           SELECT 'row-' || i, ?, iif(${shown}, 'wake', 'tool.call'), ?, '{}', 'agent', ? FROM n`,
+          count,
+          new Date().toISOString(),
+          JSON.stringify({ kind: "agent", agentId: agent }),
+          agent,
+        ),
+    );
+  const rows = (count: number, shown: (index: number) => boolean) =>
+    Array.from({ length: count }, (_, index) => index)
+      .filter(shown)
+      .map((index) => `row-${index}`);
+
+  it.each([
+    [1, 30],
+    [3, 10],
+    [1, 2],
+    [9, 10],
+  ])("B26 has exactly the visible rows when %i in %i are", async (part, whole) => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    if (!run) throw new Error("no run");
+    await mixed(f, run, 9000, `i % ${whole} < ${part}`);
+    const visible = rows(9000, (index) => index % whole < part);
+    const asked: (string | undefined)[] = [];
+    await intercept(f, ({ resource: { operation } }) => void asked.push(operation));
+    const result = await page(f, f.token, "source=stored&tail=1000");
+    expect(ids(result)).toEqual(visible.slice(-1000));
+    expect(result.more).toBe(visible.length > 1000);
+    // All 300 fit into one window, of nine slices and more: one question, and one at release.
+    if (part === 1 && whole === 30) expect(asked.filter((operation) => operation === "history.author")).toHaveLength(2);
+    expect(ids(await page(f, f.token, "after=0"))).toEqual(visible.slice(0, 1000));
+  });
+
+  it("B26 takes no more rows into a window than it may hold", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    if (!run) throw new Error("no run");
+    // From the newest: one visible, 999 hidden, 1,100 visible.
+    await mixed(f, run, 2100, "i < 1100 OR i = 2099");
+    const visible = rows(2100, (index) => index < 1100 || index === 2099);
+    expect(ids(await page(f, f.token, "source=stored&tail=1000"))).toEqual(visible.slice(-1000));
+  });
+
+  it("B26 does not go on in tiny slices when a window is almost full", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    if (!run) throw new Error("no run");
+    await mixed(f, run, 5999, "i >= 5000");
+    const { statements } = await metered(f, async () =>
+      expect(ids(await page(f, f.token, "source=stored&tail=1000"))).toEqual(rows(5999, (index) => index >= 5000)),
+    );
+    expect(statements.filter(readsEvents).length).toBeLessThanOrEqual(12);
+  });
+});
+
 describe("what a busy page reads", () => {
-  it("B20 reads fewer than 1,000 rows without a filter, past 10,500 Events of other types", async () => {
+  it("B20 walks 10,000 rows without a filter and reads fewer than 1,000 besides, past 20,500 Events of other types", async () => {
     const f = await channel();
     const [over, run] = (await running(f, [{ agent: named("over"), execution: { status: "ended" } }, {}])).map(by);
     await insideFrames(
@@ -1151,15 +1308,20 @@ describe("what a busy page reads", () => {
     await put(f, "of an ended agent", { agent: over?.agent, type: "tool.call", count: MANY / 2 });
     await put(f, "new", { agent: run?.agent, stamp: { author: run?.executionId ?? "" } });
     for (const query of ["source=stored&tail=1000", "after=0"]) {
-      const { rowsRead } = await metered(f, async () =>
+      const { reads } = await metered(f, async () =>
         expect(ids(await page(f, f.token, query)), query).toEqual(["old", "new"]),
       );
-      expect(rowsRead, query).toBeGreaterThan(0);
-      expect(rowsRead, query).toBeLessThan(1000);
+      const near = total(reads.filter(isNear));
+      const rest = total(reads.filter((read) => !isNear(read)));
+      expect(near, query).toBeGreaterThan(0);
+      // A lookup of a stamp counts too.
+      expect(near, query).toBeLessThanOrEqual(10_100);
+      expect(rest, query).toBeGreaterThan(0);
+      expect(rest, query).toBeLessThan(1000);
     }
   });
 
-  it("B20 reads fewer than 1,000 rows for `type=wake`, past 10,500 `tool.call` Events by a running agent", async () => {
+  it("B20 reads fewer than 1,000 rows for `type=wake`, past 20,500 `tool.call` Events by a running agent", async () => {
     const f = await channel();
     const { agent } = by((await running(f, [{}]))[0]);
     await put(f, "old", { agent, type: "wake" });
@@ -1170,6 +1332,91 @@ describe("what a busy page reads", () => {
     );
     expect(rowsRead).toBeGreaterThan(0);
     expect(rowsRead).toBeLessThan(1000);
+  });
+
+  // The visible rows are wakes by running agents, so that no lookup of a stamp counts.
+  it("B24 reads only the nearest 1,000 rows for a small page that they fill", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    await put(f, "call", { agent: run?.agent, type: "tool.call", count: MANY });
+    await put(f, "wake", { agent: run?.agent, type: "wake", count: 100 });
+    for (const tail of [1, 20, 50]) {
+      const { reads } = await metered(f, async () =>
+        expect((await page(f, f.token, `source=stored&tail=${tail}`)).events).toHaveLength(tail),
+      );
+      expect(eventRows(reads), `tail=${tail}`).toBeGreaterThanOrEqual(1000);
+      expect(eventRows(reads), `tail=${tail}`).toBeLessThanOrEqual(1100);
+    }
+  });
+
+  it("B24 reads only the nearest 2,000 rows for a full page that they fill", async () => {
+    const f = await channel();
+    const list = await running(
+      f,
+      Array.from({ length: 20 }, () => ({})),
+    );
+    await fill(f, list, MANY, Date.now(), "tool.call", "call");
+    await fill(f, list, 2500, Date.now(), "wake", "wake");
+    const { reads } = await metered(f, async () =>
+      expect((await page(f, f.token, "source=stored&tail=1000")).events).toHaveLength(1000),
+    );
+    expect(eventRows(reads)).toBeGreaterThanOrEqual(2000);
+    // The list of the 20 agents counts too, for each statement.
+    expect(eventRows(reads)).toBeLessThanOrEqual(2200);
+  });
+
+  it("B24 walks on to the first visible row, and no further than its thousand", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    await put(f, "early call", { agent: run?.agent, type: "tool.call", count: 5500 });
+    await put(f, "wake", { agent: run?.agent, type: "wake", count: 100 });
+    await put(f, "late call", { agent: run?.agent, type: "tool.call", count: MANY });
+    const { reads } = await metered(f, async () =>
+      expect(ids(await page(f, f.token, "after=0&limit=1"))).toEqual(["wake-0"]),
+    );
+    expect(eventRows(reads)).toBeGreaterThanOrEqual(6000);
+    expect(eventRows(reads)).toBeLessThanOrEqual(6100);
+  });
+
+  it.each<[string, (agent: AgentId) => string, boolean, HistoryIndex | undefined]>([
+    ["agent=", (agent) => `${ofAgent(agent)}&tail=1`, false, undefined],
+    ["task=", () => "source=stored&task=7&tail=1", false, undefined],
+    ["type=wake", () => "type=wake&after=0&limit=1", true, undefined],
+    ["no filter, with events_by_agent too large", () => "source=stored&tail=1", false, "events_by_agent"],
+  ])("B25 reads only the nearest 1,000 rows for a page of one row: %s", async (_what, query, first, tooLarge) => {
+    const f = await channel();
+    const [run, over] = await running(f, [{}, { agent: named("over"), execution: { status: "ended" } }]);
+    if (!run || !over) throw new Error("no runs");
+    await associate(f, [over], 0);
+    const visible = () => put(f, "wake", { agent: run.agent, type: "wake", task: 7, count: 100 });
+    // Hidden ones in the same index.
+    const hidden = first
+      ? { agent: over.agent, type: "wake", count: MANY }
+      : { agent: run.agent, type: "tool.call", task: 7, count: MANY };
+    if (first) await visible();
+    await put(f, "hidden", hidden);
+    if (!first) await visible();
+    if (tooLarge) await without(f, { tooLarge: [tooLarge] });
+    const { reads } = await metered(f, async () =>
+      expect(ids(await page(f, f.token, query(run.agent)))).toEqual([first ? "wake-0" : "wake-99"]),
+    );
+    expect(eventRows(reads)).toBeGreaterThanOrEqual(1000);
+    expect(eventRows(reads)).toBeLessThanOrEqual(1100);
+  });
+
+  it("B27 searches past 20,500 old Updates once when the page cannot be filled", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    // The search finds one row, so that its window is short and not empty.
+    await put(f, "first wake", { agent: run?.agent, type: "wake" });
+    await put(f, "old", { person: "alice", count: MANY });
+    await put(f, "wake", { agent: run?.agent, type: "wake", count: 100 });
+    const { statements } = await metered(f, async () => {
+      const { events } = await page(f, f.token, "source=stored&tail=1000");
+      expect(events).toHaveLength(101);
+      expect(events[0]?.id).toBe("first wake");
+    });
+    expect(statements.filter((statement) => statement.includes("events_said"))).toHaveLength(1);
   });
 
   it.each<[string, Parameters<typeof without>[1]]>([
@@ -1211,7 +1458,7 @@ describe("what a busy page reads", () => {
     ["events_said", [["source=stored&tail=1000", whole]]],
     ["events_by_task", [["source=stored&task=7", whole]]],
     ["events_wakes", [["type=wake", ["old wake", "new wake"]]]],
-  ])("B22 answers past 10,500 hidden rows when %s is too large", async (index, queries) => {
+  ])("B22 answers past 20,500 hidden rows when %s is too large", async (index, queries) => {
     const f = await channel();
     const { agent, executionId } = by((await running(f, [{ agent: asked }]))[0]);
     const own = { agent, task: 7 };

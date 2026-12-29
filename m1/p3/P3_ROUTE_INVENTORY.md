@@ -458,3 +458,7 @@ No surface opens and no class changes. H02, O09 and C22 above describe what is n
 ## The history page on busy Channels, half B
 
 No surface opens and no class changes. H02 and C22 above describe what is new. There is no new route, frame, RPC method, action, permit, table or index. The Channel's SQL returns fewer hidden rows, so a read reaches its limit of 10,000 rows less often. What decides about a returned row is unchanged, and no Event is read before the reader is admitted. H19 and H31 still read as before.
+
+## The history page on busy Channels, half C
+
+No surface opens and no class changes. H02 and C22 above stay true. There is no new route, frame, RPC method, action, permit, table or index. A read first walks the nearest 10,000 Events. The SQL of that walk returns hidden rows too, marked as such, and `managedEventWindow` drops them before the executor sees any row; their positions never leave the executor. What decides about a returned row is unchanged, and no Event is read before the reader is admitted.

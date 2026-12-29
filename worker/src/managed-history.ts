@@ -3,7 +3,7 @@ import { MAX_EVENT_IDS, MAX_HISTORY_LIMIT } from "../../shared/src/index";
 import type { HistoryIndex, HistoryIndexes } from "./channel";
 import { ManagedReadFailure } from "./managed-channel";
 import { safeSharedEvent } from "./managed-projection";
-import type { CandidateWindow } from "./managed-query";
+import { type CandidateWindow, QUERY_CANDIDATE_CAP } from "./managed-query";
 
 /** Shipped forward/ID/Wake parser; extended selectors use managed-history-selectors. */
 export type ManagedHistoryQuery =
@@ -67,7 +67,8 @@ function candidates<T extends { id: string; seq: number }>(rows: readonly T[]): 
   return {
     rows: rows.map((row) => ({ key: row.id, value: row })),
     nextInternal: rows.length ? String(rows.at(-1)?.seq) : null,
-    // Short windows are not exhaustion evidence; reads continue to empty.
+    // All that a caller may conclude which does not know how many rows its query found: a read while an
+    // index is pending. The windows below say for themselves when they reached the end.
     exhausted: rows.length === 0,
   };
 }
@@ -81,6 +82,8 @@ export interface EventWindowOptions {
   forward: boolean;
   /** Where the first window starts, itself left out. */
   start: number;
+  /** How many rows the read wants on its page, its lookahead included. */
+  page: number;
   agent?: string | undefined;
   task?: number | undefined;
   wakes: boolean;
@@ -94,12 +97,20 @@ const RUNNING = "e.actor_kind = 'agent' AND e.actor_id IN (SELECT value FROM jso
 const AUTHOR = "json_array(s.kind, s.author, CASE s.kind WHEN 'execution' THEN e.actor_id END)";
 const ADMITTED = `s.workspace = ?1 AND ${AUTHOR} NOT IN (SELECT value FROM json_each(?2))`;
 const STAMPS = "LEFT JOIN managed_update_sources AS s ON s.event = e.id";
+// The same for the near walk, which passes Events of every type: it looks up no stamp for the others.
+const NEAR_STAMPS = "LEFT JOIN managed_update_sources AS s ON s.event = CASE e.type WHEN 'update' THEN e.id END";
+/** With less room than this in a window, the near walk leaves the next slice to the next window. */
+const MIN_ROOM = 500;
 
 /**
  * The windows of one read of the stored history, except by ID. It leaves out only rows that stored
  * facts already hide from every reader, or whose author was refused earlier in this read, so that they
  * do not use up the executor's limits. It admits nobody: the projection decides about every row it
  * returns. The executor authorizes constituents before invoking this. Reads create nothing.
+ *
+ * It has two parts. The near walk passes the nearest 10,000 Events, or entries of the request's own
+ * index, in slices, and keeps the visible ones: most pages need no more, and then read little. The far
+ * search goes on from there and looks for visible rows only, however far away they are.
  */
 export function managedEventWindow<T extends { id: string; seq: number }>(
   options: EventWindowOptions,
@@ -118,6 +129,9 @@ export function managedEventWindow<T extends { id: string; seq: number }>(
     ...(agent !== undefined ? ["e.actor_kind = 'agent' AND e.actor_id = ?4"] : []),
     ...(task !== undefined ? ["e.task = ?5 AND e.type <> 'verdict'"] : []),
   ];
+  // Of the near walk in this read: the rows it passed, and those it gave to the executor.
+  let walked = 0;
+  let returned = 0;
   // Decided once, at the first window. An index that is still to be built leaves today's read.
   let indexed: "pending" | "too large" | "built" | undefined;
   const state = () =>
@@ -139,19 +153,36 @@ export function managedEventWindow<T extends { id: string; seq: number }>(
     return tables.has(name);
   };
 
-  /** The SQL that finds the visible rows. Several statements need a merge. */
-  const statements = (stamps: boolean, running: boolean): string[] => {
-    const select = (source: string, ...conditions: string[]) =>
-      `SELECT e.* FROM events AS e ${source} WHERE ${[...filter, ...conditions].join(" AND ")} AND e.seq ${after} ?6 ORDER BY e.seq${order} LIMIT ?7`;
-    const join = stamps ? ` ${STAMPS}` : "";
+  /** What makes a row visible, as far as the SQL can tell. Without a filter each index has only a part. */
+  const visibility = (stamps: boolean) => {
     // Only an Update can have a stamp, and then nothing but its author counts.
     const update = stamps ? `CASE WHEN s.event IS NULL THEN ${RUNNING} ELSE ${ADMITTED} END` : RUNNING;
     const other = `e.type IN ('wake','presence') AND ${RUNNING}`;
+    // Conditions of `e` alone come in terms of their own: SQLite tests those before it looks up a stamp.
+    const all = wakes ? [other] : [`(e.type = 'update' OR (${other}))`, `(e.type <> 'update' OR ${update})`];
+    return { update, other, all };
+  };
+  /**
+   * The near walk's SQL. Hidden rows come too, so that its limit bounds the rows it passes. With `iif`
+   * SQLite stops at the first condition that settles a row; without it, every row costs every lookup.
+   */
+  const nearStatement = (stamps: boolean): string => {
+    const shown = [...filter, ...visibility(stamps).all].join(" AND ");
+    // The first filter is what the request's own index holds. Without that index the walk passes the table.
+    const own = indexed === "built" && needed.length === 1;
+    const source = own ? `INDEXED BY ${needed[0]}` : "NOT INDEXED";
+    const terms = [...(own ? filter.slice(0, 1) : []), `e.seq ${after} ?6`].join(" AND ");
+    return `SELECT e.*, iif(${shown}, 1, 0) AS shown FROM events AS e ${source}${stamps && !wakes ? ` ${NEAR_STAMPS}` : ""} WHERE ${terms} ORDER BY e.seq${order} LIMIT ?7`;
+  };
+  /** The far search's SQL, which finds the visible rows. Several statements need a merge. */
+  const farStatements = (stamps: boolean, running: boolean): string[] => {
+    const { update, other, all } = visibility(stamps);
+    const select = (source: string, ...conditions: string[]) =>
+      `SELECT e.* FROM events AS e ${source} WHERE ${[...filter, ...conditions].join(" AND ")} AND e.seq ${after} ?6 ORDER BY e.seq${order} LIMIT ?7`;
+    const join = stamps ? ` ${STAMPS}` : "";
     if (indexed === "too large" || needed.length === 1) {
       const source = indexed === "too large" ? "NOT INDEXED" : `INDEXED BY ${needed[0]}`;
-      if (wakes) return [select(source, other)];
-      // Conditions of `e` alone come in terms of their own: SQLite tests those before it looks up a stamp.
-      return [select(source + join, `(e.type = 'update' OR (${other}))`, `(e.type <> 'update' OR ${update})`)];
+      return [select(wakes ? source : source + join, ...all)];
     }
     return [
       select(`INDEXED BY events_said${join}`, "e.type IN ('update','directive') AND e.type = 'update'", update),
@@ -175,23 +206,47 @@ export function managedEventWindow<T extends { id: string; seq: number }>(
       : [];
     const stamps = exists("managed_update_sources");
     if (!stamps && running.length === 0) return candidates([]);
-    const rows = statements(stamps, running.length > 0).map((statement) =>
+    const read = <R extends T>(statement: string, start: number, size: number) =>
       sql
-        .exec<T>(
+        .exec<R>(
           statement,
           options.workspace,
           JSON.stringify(options.refusedAuthors()),
           JSON.stringify(running),
           agent ?? null,
           task ?? null,
-          from,
-          limit,
+          start,
+          size,
         )
-        .toArray(),
-    );
+        .toArray();
+
+    if (walked < QUERY_CANDIDATE_CAP) {
+      const statement = nearStatement(stamps);
+      // As many rows as the page still needs. Once those were returned and some were dropped, as many again
+      // as all windows before, so that a read whose rows are dropped takes few windows.
+      const wanted = Math.min(limit, options.page > returned ? options.page - returned : returned);
+      const held: T[] = [];
+      let next = from;
+      let short = false;
+      do {
+        const size = Math.min(limit - held.length, QUERY_CANDIDATE_CAP - walked);
+        const slice = read<T & { shown: number }>(statement, next, size);
+        walked += slice.length;
+        held.push(...slice.filter((row) => row.shown === 1));
+        next = slice.at(-1)?.seq ?? next;
+        short = slice.length < size;
+      } while (!short && walked < QUERY_CANDIDATE_CAP && held.length < wanted && limit - held.length >= MIN_ROOM);
+      returned += held.length;
+      // The next window starts after the last row walked, returned or not.
+      return { ...candidates(held), nextInternal: String(next), exhausted: short };
+    }
+
+    const rows = farStatements(stamps, running.length > 0).map((statement) => read<T>(statement, from, limit));
     // Each scan stops at the limit, so the end of one says nothing about the other: the next window starts
-    // after the last row kept.
-    const merged = rows.length === 1 ? rows[0] : rows.flat().sort((a, b) => (forward ? a.seq - b.seq : b.seq - a.seq));
-    return candidates((merged ?? []).slice(0, limit));
+    // after the last row kept. Only when all together found fewer rows than fit did every scan end.
+    const merged = (rows.length === 1 ? (rows[0] ?? []) : rows.flat())
+      .sort((a, b) => (forward ? a.seq - b.seq : b.seq - a.seq))
+      .slice(0, limit);
+    return { ...candidates(merged), exhausted: merged.length < limit };
   };
 }

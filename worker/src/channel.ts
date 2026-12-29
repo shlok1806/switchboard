@@ -1592,13 +1592,15 @@ export class Channel extends DurableObject<Env> {
             release: (keys) => [...updates.shared.release(keys), ...running.release(keys)],
             settle: running.settle,
           };
-          // Explicit exhaustion uses an empty SQL window, never a short window.
+          // A window may be empty or short before the end: the source reports the end itself, when its own
+          // query found fewer rows than it asked for. While an index is pending, only an empty window is one.
           const storedWindow = managedEventWindow<EventRow>({
             sql: this.ctx.storage.sql,
             indexes: this.historyIndexes,
             workspace: binding.workspace,
             forward: selection?.direction !== "backward",
             start: selection ? boundary : query.after,
+            page: query.limit,
             agent: selection?.agent,
             task: selection?.task,
             wakes: query.wakes,

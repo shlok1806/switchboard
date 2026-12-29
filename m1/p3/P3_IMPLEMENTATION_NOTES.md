@@ -3087,7 +3087,7 @@ A Takeover still stores the last Update in its Event, inside Switchboard. What a
 
 ### The history page on busy Channels
 
-Plan: `m1/p3/B4A4A_3A_PLAN.md` (OD-23), built in two halves. Half A asks the Organization fewer questions. Half B reads fewer rows.
+Plans: `m1/p3/B4A4A_3A_PLAN.md` and, for half C, `m1/p3/B4A4A_3A_C_PLAN.md` (OD-23). Half A asks the Organization fewer questions. Half B leaves out rows that nobody can see. Half C looks at the nearest rows first, so that most pages read few.
 
 #### Half A: one question for all running agents
 
@@ -3137,7 +3137,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 
 **What an administrator sees in the audit log.** Lower counts. An Event from an agent's earlier run used to add one to the denial `historical_enrollment_required` each time it was read. Now a check adds one for each distinct reason, whatever the number of Events or agents, so a hidden earlier run is counted once per window. The row names the first agent the reason applies to, and its operation is `history.runs` when the check was about several. As before there is one row a minute for each reader, Workspace, action and reason. An agent that is refused (`target_enrollment_required`) is asked about only once in a read.
 
-**What can still fail** is listed once for both halves, at the end of half B.
+**What can still fail** is listed once for all three parts, at the end of half B.
 
 **The same fault elsewhere.** Read in the code, not measured and not fixed. `history.runs` can serve these later.
 
@@ -3193,7 +3193,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 - **The size at which M4 would pass 2,000 ms:** about 17 to 19 million Events, if the time keeps growing in a straight line from these three sizes. This is an estimate for this Mac, not a measurement.
 - **M1 again:** `tail=1000` over 2,500 visible presence Events takes 51 to 126 ms, before 51 to 119 ms. With up to 300 agents it is 0 to 5.5 ms slower; with 1,000 it was 5.5 ms faster in one case and 17 ms slower in the other.
 
-**Small pages read more rows and got slower on a busy Channel.** Every one of these was a 200 before and is one now.
+**Small pages read more rows and got slower on a busy Channel. Half C ends this;** the table is how it was in between. Every one of these was a 200 before and stayed one.
 
 | | `after=0&limit=1` | `tail=1` | `tail=20` | `tail=50` | Rows read by `tail=1` |
 |---|---|---|---|---|---|
@@ -3206,9 +3206,9 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 | M4, 1,000,000 | 11, now 110 | 10, now 114 | 11, now 118.5 | (503 before) | 1,100, now 1,000,500 |
 
 - `after=0` in "M3, calls newer" went from 31 to 51 ms. In M1's cases, with only visible rows, small pages are up to 6 ms slower.
-- **Cause.** A window has up to 1,000 rows whatever the page's size. Before, the SQL took the next 1,000 rows of the table and stopped. Now it looks for 1,000 visible ones. When there are fewer, it reads to the end of the table or index. The scan of `events_by_agent` always reads all later (or earlier) Events of every running agent, because it must sort them by `seq`.
+- **Cause.** A window has up to 1,000 rows whatever the page's size. Before, the SQL took the next 1,000 rows of the table and stopped. Now it looks for 1,000 visible ones. When there are fewer, it reads to the end of the table or index. The scan of `events_by_agent` goes through the later (or earlier) Events of every running agent, because it must sort them by `seq`. It does not always read all of them: M3 "calls older" with `tail=1` read 24,200 rows of 52,500. Probably SQLite leaves an agent's scan once it holds 1,000 better rows; that was not checked. With fewer than 1,000 visible rows it does read them all.
 - **This meets the plan's stop condition** (a page that answered 200 takes longer), so the builder reported it to the overseer. No page that was a 200 became an error.
-- **Tried in a scratch copy, not built:** take the first window of a read with the old SQL, and the new SQL only from the second (`b-variant-*-raw.log`, ten reads each). Then all these small pages are as fast as before, and the first row of M3 takes 81 ms instead of 101. Most pages that need the new SQL then take 9 to 17 ms longer than with the code as built; M4 with 1,000,000 Events takes 40 ms longer, and M3 between them 22 ms less. Test B20 would have to allow the 1,000 rows of that first window.
+- **Tried in a scratch copy, not built:** take the first window of a read with the old SQL, and the new SQL only from the second (`b-variant-*-raw.log`, ten reads each). Then all these small pages are as fast as before, and the first row of M3 takes 81 ms instead of 101. Most pages that need the new SQL then take 9 to 17 ms longer than with the code as built; M4 with 1,000,000 Events takes 40 ms longer, and M3 between them 22 ms less. Test B20 would have to allow the 1,000 rows of that first window. Half C does better, with another method.
 
 **What can still fail**
 1. **A policy change anywhere in the Organization while the page is read: 404.** Every end of an agent's run is one. The Dashboard does not try again; the person must reload. A shorter read meets this less often.
@@ -3216,10 +3216,10 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 3. **The grant of an admitted agent runs out within those two seconds: 404,** now even if none of its rows is on the page. A retry works.
 4. **The Organization cannot be reached: 503 `authority_unavailable`,** with nothing partial.
 5. **An index still waits for the daily write budget:** a request that needs it works as before half B, 503 past 10,000 Events of any type included. On a linked Channel an index is built only when the Channel object starts, on a later UTC day. So this lasts days, and longer on a Channel that never goes idle. A Channel that had these indexes from the start is not affected.
-6. **An index that is too large, on a very large table:** the walk may pass 2,000 ms, which is a 404.
-7. **More than 10,000 returned rows that turn out hidden: 503.** That needs more than 10,000 rows from earlier runs of agents that are running again; or more than 10,000 Updates without a stamp, addressed to particular agents, by running agents; or about ten refused authors or agents, each met for the first time in a window that it fills alone.
+6. **An index that is too large, on a very large table:** the search beyond the nearest 10,000 Events may pass 2,000 ms, which is a 404.
+7. **More than 10,000 returned rows that turn out hidden: 503.** That needs more than 10,000 rows from earlier runs of agents that are running again; or more than 10,000 Updates without a stamp, addressed to particular agents, by running agents; or about ten refused authors or agents, each met for the first time in a window that it fills alone. Half C moves the edges of the windows, so which pages meet this can differ a little (see "One exception" there).
 
-**Cost.** On a linked Channel whose index is too large, every page load may read the whole table, small pages included. The free plan allows 5 million rows read a day for the account (ADR 0040), so one load of a table of 100,000 Events is about 2% of it. The Channel answers nothing else while the query runs.
+**Cost.** On a linked Channel whose index is too large, a page load reads the whole table when the nearest 10,000 Events cannot fill the page (before half C every load could, small pages included). The free plan allows 5 million rows read a day for the account (ADR 0040), so one such load of a table of 100,000 Events is about 2% of it. The Channel answers nothing else while the query runs.
 
 **Differences from the plan**
 - A table that does not exist is looked for again at each window, not once per read. The first Update with a stamp may be stored while a page is read. A reader who goes on from that page's cursor would otherwise never see it. A test shows this (mutation y1).
@@ -3231,3 +3231,82 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 **Tests.** `worker/test/managed-history-busy.test.ts` has 28 more, 60 in all: B12 to B23, and three about the refused authors, the first stamp and the missing tables.
 
 **Mutations** (same `mutants.log`). 23 more, each caught by the test it names: 9b (a refused reader gets the agents' ranges without a crash), the plan's 20 to 34, and 7 of our own (21b, 33b, y1 to y5). 12 to 19 were run again on this code and are caught again. Both controls passed.
+
+#### Half C: the nearest 10,000 Events first
+
+**What was wrong.** After half B, a small page on a busy Channel read 24,000 to 50,000 rows, and the whole table if an index was too large. Before half B it read about 1,100.
+
+**What changed,** all in `managedEventWindow` (`worker/src/managed-history.ts`), plus `page: query.limit` in `channel.ts`. The executor, the Organization, routes, frames and indexes are as they were.
+- **The near walk.** A read first walks the 10,000 nearest rows: of the table without a filter or when the needed index is too large, else of the request's own index. The SQL returns hidden rows too, with a column `shown` that holds half B's conditions, and only rows with `shown = 1` go to the executor. So `LIMIT` bounds the rows walked, and the last row says where to go on.
+- **Slices.** A window is put together from slices of up to 1,000 rows. It ends when it holds as many rows as the page still needs, when fewer than 500 more would fit, or when the walk ends. Once as many rows were returned as the page needs, and some were dropped, a window asks for as many again as all before it.
+- **The far search.** Only a page that is still not full goes on with half B's statements, unchanged, from where the walk stopped.
+- **The end.** The walk ends the history when a slice is shorter than its own `LIMIT`. The far search does so when all its scans together returned fewer rows than the window may hold. So a page that cannot be filled no longer runs the search twice. While an index is pending, half B's rule holds: only an empty window is the end.
+
+**What did not change.** Which rows a reader may see, their order, `cursor` and `more` (B18 compares the bytes with 10,000 hidden calls and 10,000 hidden wakes at each end). The projection and the release checks decide about every row. An outsider gets the same 404, and no Event is read. A Channel with a pending index reads as before.
+
+**Bounds**
+- **A page that was a 200 before half B ends inside the walk,** because it ended within the same 10,000 rows. It needs no more windows than then, so at most ten. A window ends early only when it holds what it wants, so with `tail=1` and one dropped row in each 1,000 Events there are four windows and not ten. A page can still need all ten if it meets dropped rows in a growing pattern: over 500 of them with `tail=1`, and over 250 with `after=0&limit=1`.
+- **Checks:** normally fewer than before half B, but not strictly never more. A window asks at most one question about the authors of stamped Updates and one about running agents. Windows have other edges now, so one may mix both kinds where two old ones held one each: at most about ten more checks for a page (by reading, not measured). A page that needs both parts may have about four more than in half B, and more if its near rows are dropped.
+- **Rows:** a page that needs the far search reads at most 10,000 Events more than in half B.
+
+**One exception.** A page could become a 503 that was a 200 in half B, or the other way round. It must meet at least 9,000 rows that the SQL returns and that are then dropped. By reading: the Organization drops rows of refused authors and rows from an agent's earlier run. The Channel's own rules drop Updates without a stamp that are addressed to particular agents, stamps whose kind does not fit the Event, and unreadable times. The cause is that a refused author is left out only after the window in which they are first met, and windows now end elsewhere: up to 999 more rows of each such author may count.
+
+**Measured (M2 to M6 of the plan).** For `d16211b` ("before"), `f899ebb` ("half B") and this code ("now"), on this Mac with a real Organization and Channel. Median of 40 reads in ms (four runs, each with five reads by a Person and five by an agent), then all rows that SQLite counts in one request of the Person. "M5" is 2,500 stamped Updates by 20 agents. "M6" is 50,000 calls by ended agents, newer than 100 visible rows. Raw logs `c-m2-6-*-raw.log` and `c-m1-*-raw.log`; the two scratch tests are beside them.
+
+| Case | Before | Half B | Now |
+|---|---|---|---|
+| **M2** `tail=1000` | 503, 40,300 | 46.5 ms, 101,200 | 52.5 ms, 51,100 |
+| M2 `after=0` | 503, 40,000 | 20.5 ms, 51,100 | 42.5 ms, 51,100 |
+| M2 `tail=1` | 16 ms, 1,000 | 25 ms, 50,500 | 12 ms, 1,300 |
+| **M3 older** `tail=1000` | 68 ms, 8,200 | 109.5 ms, 65,800 | 61.5 ms, 8,600 |
+| M3 older `tail=1` | 16 ms, 1,100 | 41 ms, 24,200 | 12.5 ms, 1,400 |
+| M3 older `after=0&limit=1` | 503, 40,000 | 70 ms, 54,200 | 77.5 ms, 54,300 |
+| M3 older `after=0` | 503, 40,000 | 79.5 ms, 59,200 | 104 ms, 59,300 |
+| **M3 newer** `tail=1000` | 503, 40,000 | 123.5 ms, 63,300 | 126 ms, 63,400 |
+| M3 newer `tail=1` | 503, 40,000 | 70 ms, 54,200 | 72.5 ms, 54,300 |
+| M3 newer `after=0` | 42.5 ms, 6,100 | 63.5 ms, 29,200 | 36 ms, 6,400 |
+| M3 newer `after=0&limit=1` | 16.5 ms, 1,100 | 37.5 ms, 24,200 | 13.5 ms, 1,300 |
+| **M3 between** `tail=1000` | 503, 41,600 | 145 ms, 81,500 | 109 ms, 52,800 |
+| M3 between `after=0` | 503, 40,600 | 92.5 ms, 49,000 | 98 ms, 52,000 |
+| M3 between `after=0&limit=1` | 119.5 ms, 21,100 | 61.5 ms, 43,900 | 26 ms, 6,300 |
+| M3 between `tail=1` | 16 ms, 1,100 | 57 ms, 40,200 | 13 ms, 1,400 |
+| **M4 100,000** `tail=1000` | 503, 40,200 | 33.5 ms, 101,200 | 51 ms, 101,300 |
+| M4 100,000 `agent=` | 503, 40,100 | 26 ms, 100,600 | 46.5 ms, 100,600 |
+| M4 100,000 `tail=1` | 13 ms, 1,100 | 25 ms, 100,500 | 12 ms, 1,400 |
+| M4 100,000 `tail=50` | 503, 40,200 | 29 ms, 100,800 | 49.5 ms, 101,000 |
+| **M4 300,000** `tail=1000` | 503, 40,200 | 58 ms, 301,200 | 75.5 ms, 301,300 |
+| M4 300,000 `agent=` | 503, 40,100 | 54.5 ms, 300,600 | 72.5 ms, 300,600 |
+| M4 300,000 `tail=1` | 12 ms, 1,100 | 53 ms, 300,500 | 12 ms, 1,400 |
+| M4 300,000 `tail=50` | 503, 40,200 | 59 ms, 300,800 | 74 ms, 301,000 |
+| **M4 1,000,000** `tail=1000` | 503, 40,200 | 153 ms, 1,001,200 | 154 ms, 1,001,300 |
+| M4 1,000,000 `agent=` | 503, 40,100 | 169 ms, 1,000,600 | 170 ms, 1,000,600 |
+| M4 1,000,000 `tail=1` | 13 ms, 1,100 | 145 ms, 1,000,500 | 10 ms, 1,400 |
+| M4 1,000,000 `tail=50` | 503, 40,200 | 160 ms, 1,000,800 | 144.5 ms, 1,001,000 |
+| **M5** `tail=1000` | 70.5 ms, 13,000 | 59 ms, 21,300 | 52 ms, 17,200 |
+| M5 `after=0` | 36 ms, 8,000 | 32.5 ms, 12,700 | 27.5 ms, 10,200 |
+| M5 `tail=1` | 17 ms, 4,000 | 15.5 ms, 8,700 | 14.5 ms, 6,200 |
+| **M6** `tail=1000` | 503, 40,000 | 15 ms, 1,400 | 41.5 ms, 11,400 |
+| M6 `after=0` | 503, 40,300 | 13 ms, 1,300 | 36 ms, 11,100 |
+| M6 `after=0&limit=1` | 14 ms, 1,100 | 8.5 ms, 600 | 11 ms, 1,300 |
+| M6 `tail=1` | 503, 40,000 | 10 ms, 600 | 33.5 ms, 10,700 |
+
+- **Another program used four of the Mac's eight cores during runs 3 and 4,** and probably during part of 1 and 2 (`c-load.log`), so times are higher and vary more than in half B's tables. Rows do not depend on it. The highest median of one run was 198 ms, and the slowest single read of this code in runs 1 to 4 was 255 ms.
+- **What the rows are.** For a page that was a 200 before half B, the rows of `events` are exactly the same as then: 1,000, 2,000 or 6,000. The rest is lookups: the table of running agents once for each window, the list of them for each slice that needs it, and two for each stamped Update (its stamp, and the list of refused authors). In M5 the near walk of `tail=1000` passes 2,000 Events and makes 4,000 lookups. An Update without a stamp costs one, and a wake, a presence Event or a call none.
+- **By total rows, two kinds of small page read over 1.5 times and 2,000 more than before half B:** M5 (4,000, now 6,200) and M1 with 1,000 running agents (3,000, now 5,300). All of the difference is lookups.
+- **The near statement never passed more rows of `events` than its `LIMIT`.**
+- **M1 again,** `tail=1000` over 2,500 visible presence Events, in the two quietest runs (5 and 6; the other program started near the end of 6): 52 to 113 ms, before 51 to 127.5, half B 52.5 to 116 (medians). Each case is within 2 ms of the time before half B, or faster. The small pages take 12 to 33 ms, before 12 to 36.
+- **A time limit of the plan was passed once.** It stops the builder when a page is more than 5 ms and 10% slower than before half B in both of the first two runs. That was so for one of the 34 cases of M1: 20 running agents, 500 stored runs, 51 and 65 ms, then 62 and 86.5. The other program ran at times. Six more runs of M1 in changing order do not repeat it: 51 and 51 ms, then 54 and 52, in the two quietest ones. No page passed the other time limit (25 ms slower than half B) in both of the first two runs; in runs 2 and 3 eleven did, all of them pages that need the far search.
+
+**Cost**
+- **A page that the nearest 10,000 Events cannot fill** reads up to 10,000 rows more than in half B, and took up to 27 ms longer in the table above. The plan expected about 10 to 15. M6 is the clearest case: 1,400 rows, now 11,400. Before half B it was a 503 that read 40,000.
+- **What stays expensive:** such a page behind 50,000 old Updates by Persons (M2) or 50,000 calls by agents that still run (M3): about 51,000 to 63,000 rows for each load. If `events_by_agent` is too large, it is the whole table. No index finds presence Events by type, so any read must pass the calls.
+
+**Differences from the plan**
+- `shown` is `iif(conditions, 1, 0)`, not the bare conditions. In a column SQLite evaluates every part of an `AND`, so each walked row also cost two lookups, and 10,000 rows counted as 30,000. Inside `iif` it stops at the first condition that settles the row. NULL counts as hidden, as planned. Mutation z1 shows it.
+- One stamped Update costs two lookups in the walk, not one.
+- B27 has one readable row behind the old Updates. Without it the far search finds nothing, which ends a read under either rule, and mutation 50 survived.
+- B29 and mutation 54 were added by the critic: the far search's end is compared with its own limit, which is below 1,000 once more than 9,000 rows were returned.
+
+**Tests.** `worker/test/managed-history-busy.test.ts` has 24 more, 84 in all: B24 to B29 and more cases of B13, B18 and B19. `MANY` is 20,500, so that each part meets more than 10,000 hidden rows. **One bound got looser:** B20 without a filter allowed fewer than 1,000 rows in all. Now it allows 10,100 for the near walk and fewer than 1,000 for everything else. The overseer accepted this; no owner decision names it.
+
+**Mutations** (same `mutants.log`, logs `c-mutant-*.log`). The plan's 35 to 54, z1, and half B's 18 to 34, 21b, 33b and y1 to y5 again. Conditions stand in two places now, so 20 to 28, 21b, y2, y4 and y5 were broken once in the walk only and once in the search only. All are caught by the tests the plan names, 50 only after B27 was strengthened.

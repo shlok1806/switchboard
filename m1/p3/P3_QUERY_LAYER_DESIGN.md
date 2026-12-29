@@ -89,7 +89,7 @@ interface PageRequest {
 interface CandidateWindow {
   rows: readonly QueryRow[];
   nextInternal: string | null;
-  exhausted: boolean; // explicit; short window alone is insufficient
+  exhausted: boolean; // explicit: only the source may report the end; the executor never concludes it from a short window
 }
 interface ConstituentDescriptor<T> {
   id: ConstituentId;
@@ -186,6 +186,8 @@ No query session, token or authority response is persisted in Channel storage. E
 Read at most 1,000 candidates per window and 10,000 candidates across the entire query, including joined constituents, local replies and visible lookahead. Enforce separate bounded retained-output caps.
 
 A candidate is a row that the source returns. The source may leave out rows that stored facts alone hide from every reader, rows that do not match the request's own selector, and rows whose author the Organization already refused in the same query. It never admits a row: projection and the release checks decide about every candidate. The limits, and what a limit failure reveals, are unchanged. They do not bound the rows that SQLite reads to find the candidates.
+
+A window may be put together from several slices, read without an await between them. Its next position is then the last row that the source passed, which may be a hidden one. That position never leaves the executor. A source may report the end when its own query says so: for a walk, when a slice has fewer rows than its own limit; for a search, when all its scans together returned fewer rows than the window may hold. One short scan of several is no evidence.
 
 Projection precedes visible ordering/counts/caps. Deduplicate admitted merged Events before output; stable ordering uses admitted Event time/identity, never holder response order.
 
