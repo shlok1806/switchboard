@@ -2838,7 +2838,7 @@ Three more mutations, one per fix, each caught by exactly one test: the Relay's 
 
 **Gate after the fixes** (`~/code/m1-logs/B4a-3/after-review/`). Every command exits 0. Worker 2553 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 259/259 and build. D5: only `managed-registration.test.ts` (R16) differs from bulletin.
 
-### B4a-4a part 1 — groundwork: audit log, touched-file cap, owner share
+### B4a-4a part 1 — groundwork: audit log, touched-file cap, owner share (M1-P3-88, review fixes M1-P3-89)
 
 Plan and owner decisions: `m1/p3/B4A4A_PLAN.md`. Nothing new is sent to or read from a managed socket.
 
@@ -2876,3 +2876,17 @@ The plan estimated 1,650. Without the three new indexes a frame's row takes 1,54
 **Tests.** New `worker/test/managed-audit.test.ts` (13), 9 more in `managed-stream-frames.test.ts` and 5 more in `dashboard/test/org.test.tsx`. No existing case was edited.
 
 **Mutations** (`~/code/m1-logs/b4a-4a-1/mutants.log`). 30, in scratch copies, covering all 8 of the plan's checks. All 30 fail a test. One survived at first, the owner's share spent when the Channel refuses, because the test waited until the share had refilled. The test now waits one second.
+
+All 30 were run again on fresh copies of M1-P3-88 (`finish/mutants.log`): 30 of 30 fail a test. The two that depend on the test changed in M1-P3-89 were run again on its new form, and both still fail it.
+
+#### B4a-4a part 1 review (fresh context) and fixes (M1-P3-89)
+
+The review of `6222af6..3f95404`: **GO** for pushing the feature branch. No permission bypass, no leak, no weakened test. Two low findings, both confirmed in the code, none rejected:
+1. **A test depended on the clock.** The test that one owner's agents share a budget spent the share once and sent frames later, while the share refills 4 a second. With a pause of 400 ms added, the old test fails and the new one passes: it now spends the share right before each frame it has to stop. No expectation changed.
+2. **An outcome that arrives late can be missed while paging back.** Documented above and in N08 as a known limit. No code change.
+
+M1-P3-89 changes one test and the records, no product code, so there was no second review.
+
+**Gate on M1-P3-89** (`~/code/m1-logs/b4a-4a-1/final/`). Worker 2575 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 264/264 and build; lint and typecheck in all three; hooks 24/24 and 29/29. Final results all exit 0. The 253 screenshots are from M1-P3-88 (`finish/`, exit 0); the Dashboard has not changed since. D5: only `managed-registration.test.ts` (R16) differs from bulletin.
+
+**One failure in that gate, and its cause.** The first Dashboard run exited 1: `focus-motion.test.tsx`, "glides to the Directive box by default" (`dashboard-test-with-cli-suite-FAILED.log`). It ran beside the CLI suite. The page loads the Agent view lazily, and the test waits the testing library's default of 1 second for it. Loading that view 1,200 ms late gives the same error, and 500 ms late passes. Four Dashboard suites at once also made `states.test.tsx` fail in three of the four (`flake-focus-motion.log`). Both files are frozen and unchanged. Run alone, the suite passed three times out of three. **Run the Dashboard tests by themselves, never beside another suite.**

@@ -1,6 +1,6 @@
 # M1 status (read this first)
 
-Last updated 2026-12-23. One page: where M1 stands, what comes next and what is undecided. Details
+Last updated 2026-12-29. One page: where M1 stands, what comes next and what is undecided. Details
 live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your slice.
 
 ## Branches
@@ -8,7 +8,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
 | `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-3, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-4a part 1, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 **`bulletin` stays separate from `main`** until it is publishable after rigorous testing (owner decision).
 Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
@@ -20,16 +20,16 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - B4a-1 done (M1-P3-74/75): stream eligibility leases renew by non-secret reference. Lapsed or refused sockets are reclaimed. Revocation is measured reaching a live stream in under 2 s. Notes: "B4a-1".
   - B4a-2 done (M1-P3-80/81/82): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
   - B4a-3 done (M1-P3-84/85): an agent's `hook` is the one inbound frame open, each with its own permit, in order, within per-sender limits. Notes: "B4a-3 — inbound `hook`".
-  - B4a-4a to B4a-6: not started (below).
+  - B4a-4a part 1 done (M1-P3-88/89): audit retention and paging, the touched-file cap, the per-owner share. Notes: "B4a-4a part 1".
+  - B4a-4a part 2 to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Current slice: B4a-4a, part 1 (groundwork), built and awaiting `/finish-slice`
+## Next slice: B4a-4a, part 2 (send fence, acks and inbound `proxy`)
 - The plan is approved: `m1/p3/B4A4A_PLAN.md`, with owner decisions A to F. Every W01–W09 frame but `hook` stays
   closed until its slice below.
 - It has four parts, each reviewed before the next starts:
-  1. Groundwork: audit retention and paging, the touched-file cap, the per-owner share. **Built, not yet
-     reviewed or committed.** Notes: "B4a-4a part 1".
+  1. Groundwork: audit retention and paging, the touched-file cap, the per-owner share. **Done.**
   2. The send fence, acks and inbound `proxy`.
   3. Live Events, backlog and the Dashboard. **On hold** until Pranay approves a design (open decision 11).
   4. CLI streaming.
