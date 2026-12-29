@@ -1111,16 +1111,21 @@ describe("an owner's share of the Channel's budget", () => {
     await open(f, { token: f.credential });
     await open(f, { token: second.credential });
     const calls = await permits(f);
-    await inside(f, (object, state) => {
+    // The share refills by the clock, so it is spent again right before each frame it has to stop.
+    const sendOver = (agent: AgentId) =>
+      inside(f, async (object, state) => {
+        while (object.frameLimits.takeHook(f.actor.personId));
+        await object.webSocketMessage(socketOf(state, agent), hook(agent, edit("over")));
+      });
+    await inside(f, (_object, state) => {
       const owners = [f.targetId, second.agent].map(
         (agent) => (attached(socketOf(state, agent)).managedSubject as { ownerPersonId?: string }).ownerPersonId,
       );
       expect(owners).toEqual([f.actor.personId, f.actor.personId]);
-      while (object.frameLimits.takeHook(f.actor.personId));
     });
     const before = await world(f);
-    await send(f, hook(f.targetId, edit("over")));
-    await send(f, hook(second.agent, edit("over")), second.agent);
+    await sendOver(f.targetId);
+    await sendOver(second.agent);
     expect(calls.count).toBe(0);
     expect(await world(f)).toEqual(before);
 
@@ -1135,7 +1140,7 @@ describe("an owner's share of the Channel's budget", () => {
     await inside(f, (_object, state) => socketOf(state, second.agent).close(1000, "reconnects"));
     await open(f, { token: second.credential });
     await send(f, hook(second.agent, edit("theirs")), second.agent);
-    await send(f, hook(f.targetId, edit("over")));
+    await sendOver(f.targetId);
     expect(await paths(f, second.agent)).toEqual(["theirs"]);
     expect(await paths(f)).toEqual([]);
     expect(calls.count).toBe(1);

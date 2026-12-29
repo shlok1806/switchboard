@@ -2848,6 +2848,7 @@ Plan and owner decisions: `m1/p3/B4A4A_PLAN.md`. Nothing new is sent to or read 
 - The alarm repeats after 60 s while expired rows remain, and otherwise after a day.
 
 **Reading the log.** Newest first, 100 a page, in the view `all`, `decisions` or `routine`. A record past its retention is not shown even before it is deleted. The cursor is signed, as before, and holds `before:<time>:<id>`. Two things broke paging on an outcome's ID: the UUID check, and a limit of 100 characters on any cursor's position (such IDs are longer; now 1,000).
+- **Known limit:** an outcome is stored under its commit time, but reaches the Organization about a second later, or up to 24 hours later after an outage. If it arrives while an admin is paging back, and is newer than their position, that walk does not show it. A fresh load does. Nothing is lost.
 
 **Touched files.** `HookCapture.record` takes a cap, which only the linked Channel passes: 5,000. Past it, the files edited longest ago go from SQL and memory in the frame's transaction. An agent that already had more is cut at its next edit. A rollback restores both.
 - **Known limit:** the table keeps only each file's first edit (ADR 0037). After the Channel restarts, "longest ago" means first edited longest ago, so a file still in use can be dropped. Its next edit adds it again, with its count back at 1.
