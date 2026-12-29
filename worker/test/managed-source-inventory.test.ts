@@ -87,7 +87,22 @@ describe("source-discovered managed entry-point inventory", () => {
     expect(Object.keys(INBOUND_FRAMES).sort()).toEqual(types.sort());
     for (const [type, status] of Object.entries(INBOUND_FRAMES))
       expect(status, type).toMatch(/^(open|B4a-(4[abc]|5))$/);
-    expect(Object.entries(INBOUND_FRAMES).filter(([, status]) => status === "open")).toEqual([["hook", "open"]]);
+    expect(Object.entries(INBOUND_FRAMES).filter(([, status]) => status === "open")).toEqual([
+      ["hook", "open"],
+      ["proxy", "open"],
+    ]);
+  });
+  it("has one place that writes to a socket, called only by the legacy fence and the managed one", () => {
+    expect(channel.match(/\bws\.send\(/g)).toHaveLength(1);
+    // Every method that calls the module function `send`, by the last method header above each call.
+    const callers: string[] = [];
+    let method = "";
+    for (const line of channel.split("\n")) {
+      method = /^ {2}(?:private |override |async )*(#?[a-zA-Z]\w*)\(/.exec(line)?.[1] ?? method;
+      if (/(?<![.\w#])send\(/.test(line) && !/^\s*(?:\*|\/\/|\/\*)|^function send\(|^ {2}private send\(/.test(line))
+        callers.push(method);
+    }
+    expect(callers.sort()).toEqual(["#sendManaged", "send"]);
   });
   it("discovers additions to the actual MCP tool dispatch list", () => {
     const exported = /export const TOOLS[^=]*=\s*\[([^\]]+)\]/.exec(tools)?.[1];

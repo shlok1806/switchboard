@@ -61,7 +61,7 @@ import {
 } from "./registration-reservations";
 import { canonicalSpawnDescriptor, spawnFingerprint } from "./spawn-descriptor";
 import { SPAWN_RESERVATION_TTL_MS, SpawnReservations, type StoredSpawnReservation } from "./spawn-reservations";
-import { type LeaseSubject, leaseSubject, type StreamLease } from "./stream-lease";
+import { type LeaseSubject, leaseSubject, STREAM_ACTION_DENIED, type StreamLease } from "./stream-lease";
 
 const DAY = 86_400_000;
 export interface ChannelAuthorization {
@@ -3017,8 +3017,10 @@ export class Organization extends DurableObject<Env> {
    * B4a-3: a permit for one frame of an admitted agent's stream. A socket holds no secret, only
    * the reference that renews its lease, so this verifies that reference as renewal does and
    * then decides the frame's own action on current authority. It is an allowlist: only an
-   * execution, only `hook` (`channel.update.write` on `frame.hook`), and only itself as the
-   * target. Later slices add their frames here. The permit is for one use, like any other.
+   * execution, only `hook` and `proxy` (`channel.update.write` on `frame.hook` or `frame.proxy`),
+   * and only itself as the target. Later slices add their frames here. The permit is for one use,
+   * like any other. `decide()` refuses for more than one reason: when it is that the execution's
+   * own verified actions leave this one out, the refusal says so (`STREAM_ACTION_DENIED`).
    */
   async issueStreamPermit(input: {
     subject: LeaseSubject;
@@ -3034,7 +3036,7 @@ export class Organization extends DurableObject<Env> {
       input.subject.kind !== "execution" ||
       input.action !== "channel.update.write" ||
       !input.resource ||
-      input.resource.operation !== "frame.hook" ||
+      (input.resource.operation !== "frame.hook" && input.resource.operation !== "frame.proxy") ||
       input.resource.targetId !== input.subject.executionId
     )
       return denied;
@@ -3058,7 +3060,10 @@ export class Organization extends DurableObject<Env> {
         actor: { token: "" },
       };
       const result = this.channelDecision(decided, verified, 2000, credentialId);
-      if (!result.ok) return result;
+      if (!result.ok)
+        return result.reason === "execution_scope_denied" && !verified.actions.includes(input.action)
+          ? { ...result, reason: STREAM_ACTION_DENIED }
+          : result;
       return this.#mintPermit(decided, result.value.actor, result.value.deadline, result.policyRevision);
     });
   }

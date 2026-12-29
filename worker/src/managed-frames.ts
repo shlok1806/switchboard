@@ -2,15 +2,16 @@
 // send, whether the frame is one the Channel reads at all, and in what order a socket's frames
 // run. Nothing here decides who may do what: `Channel.#managedFrame` checks the sender and asks
 // the Organization for a permit for each frame.
-import type { AgentId, HookEvent } from "../../shared/src/index";
+import type { AgentId, HookEvent, ProxyEvent } from "../../shared/src/index";
 import { parseHookEvents } from "./hook-capture";
 import { refillBucket, type UpdateBucket } from "./managed-budgets";
+import { parseProxyDigests } from "./proxy-capture";
 import type { LeaseSubject } from "./stream-lease";
 
 /** Every frame type a client may send, and whether a linked Channel reads it, or the slice that will. */
 export const INBOUND_FRAMES = {
   hook: "open",
-  proxy: "B4a-4a",
+  proxy: "open",
   "delivery.ack": "B4a-4b",
   "directive.ack": "B4a-4b",
   "interrupt.attach": "B4a-4b",
@@ -47,12 +48,11 @@ export const OWNER_LIMIT = { burst: 40, perMinute: 240 } as const;
 /** Above this many senders or owners, those with a full bucket are forgotten: a new bucket is full too. */
 const MAX_BUCKETS = 1000;
 
-/** A `hook` frame, checked and cut to size. `agent` is only what the frame claims. */
-export interface ManagedFrame {
-  agent: AgentId;
-  events: HookEvent[];
-  characters: number;
-}
+/** A `hook` or `proxy` frame, checked and cut to size. `agent` is only what the frame claims. */
+export type ManagedFrame = { agent: AgentId; characters: number } & (
+  | { type: "hook"; events: HookEvent[] }
+  | { type: "proxy"; events: ProxyEvent[] }
+);
 
 /** The frame, or null for anything a linked Channel does not read. A null has no effect and gets no answer. */
 export function parseManagedFrame(message: string | ArrayBuffer): ManagedFrame | null {
@@ -64,18 +64,25 @@ export function parseManagedFrame(message: string | ArrayBuffer): ManagedFrame |
     return null;
   }
   if (typeof body !== "object" || body === null) return null;
-  const { type: name, agent, events } = body as Record<string, unknown>;
+  const { type: name, agent, event, events } = body as Record<string, unknown>;
   if (typeof name !== "string" || !Object.hasOwn(INBOUND_FRAMES, name)) return null;
   if (INBOUND_FRAMES[name as keyof typeof INBOUND_FRAMES] !== "open") return null;
   if (typeof agent !== "string") return null;
+  const from = { agent: agent as AgentId, characters: message.length };
+  if (name === "proxy") {
+    // One `event`, as every wrapper sends it, or a batch of `events`: one of the two.
+    if ("event" in body === "events" in body) return null;
+    const digests = parseProxyDigests("event" in body ? [event] : events);
+    return digests.ok ? { ...from, type: "proxy", events: digests.value } : null;
+  }
   const parsed = parseHookEvents(events);
-  return parsed.ok ? { agent: agent as AgentId, events: parsed.value, characters: message.length } : null;
+  return parsed.ok ? { ...from, type: "hook", events: parsed.value } : null;
 }
 
 /**
  * Token buckets, in memory: hibernation refills them, while permits and queue bounds still hold.
  * A sender's bucket pays for every frame it sends, junk included. The Channel's bucket pays only
- * for a hook about to ask for a permit, so nobody's junk uses up what other agents' hooks need,
+ * for a frame about to ask for a permit, so nobody's junk uses up what other agents' frames need,
  * and only within the share of the agent's owner.
  */
 export class FrameLimits {
@@ -95,7 +102,8 @@ export class FrameLimits {
   /**
    * Pays for one permit request by an agent of `ownerPersonId`, from the owner's share and the
    * Channel's budget together, or from neither. The owner is the Organization's immutable Person
-   * ID, so a renamed GitHub login does not get a second share.
+   * ID, so a renamed GitHub login does not get a second share. A `proxy` frame pays here too,
+   * from the same buckets as a `hook`.
    */
   takeHook(ownerPersonId: string, now = Date.now()): boolean {
     forgetFull(this.owners, ownerPersonId, now, OWNER_LIMIT);

@@ -2890,3 +2890,66 @@ M1-P3-89 changes one test and the records, no product code, so there was no seco
 **Gate on M1-P3-89** (`~/code/m1-logs/b4a-4a-1/final/`). Worker 2575 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 264/264 and build; lint and typecheck in all three; hooks 24/24 and 29/29. Final results all exit 0. The 253 screenshots are from M1-P3-88 (`finish/`, exit 0); the Dashboard has not changed since. D5: only `managed-registration.test.ts` (R16) differs from bulletin.
 
 **One failure in that gate, and its cause.** The first Dashboard run exited 1: `focus-motion.test.tsx`, "glides to the Directive box by default" (`dashboard-test-with-cli-suite-FAILED.log`). It ran beside the CLI suite. The page loads the Agent view lazily, and the test waits the testing library's default of 1 second for it. Loading that view 1,200 ms late gives the same error, and 500 ms late passes. Four Dashboard suites at once also made `states.test.tsx` fail in three of the four (`flake-focus-motion.log`). Both files are frozen and unchanged. Run alone, the suite passed three times out of three. **Run the Dashboard tests by themselves, never beside another suite.**
+
+### B4a-4a part 2 — send fence, acks and inbound `proxy`
+
+Plan: `m1/p3/B4A4A_2_PLAN.md`, with OD-8 and OD-9. An agent on a linked Channel now hears what became of its own frames, and may send proxy digests. Nobody else is sent anything, and live Events are still closed (part 3).
+
+**The fence.** `#sendManaged` is the only way to send on a linked socket. In one synchronous step it checks the lease (link, generation, expiry), the revision floor, the answer's age and `recipient()`, then sends.
+- The age counts from before the Organization was asked, on the Channel's clock: at most 2,000 ms (`ANSWER_MS`).
+- `recipient()` says who the socket belongs to, and must not check the lease again, or a missing check in the fence would go unnoticed. For answers it compares `#socketExecution(ws)` with the sender: Agent, execution, Workspace, binding operation and generation.
+- `#frameSender` is split so that both share `#socketExecution`. It behaves as before.
+- A failed check sends nothing and leaves the socket to its renewal, next frame or push.
+- `send()` still refuses every linked socket.
+
+**Acks.** Order: the transaction commits, the new Events are marked with their execution, old proxy text is forgotten, the alarm is armed, the sign of life counts, the ack goes out.
+- A `hook` gets one `hook.ack` with every ID. A `proxy` gets one `proxy.ack` for each Event, each through the fence, up to the first that cannot be sent.
+- An Event is given only to the Agent and the execution that sent it. An Event does not name its execution, so `#localMadeBy` remembers it, beside `recentLocal` and only in memory. For anyone else's ID, or a stored Event's, the ID is acked alone. The sender can then infer that the ID was used, and nothing more.
+- **This replaces the line on acks under "Rules the later slices inherit" in the B4a-3 notes.** The managed path now does pass `HookCapture.record` a `known` lookup: this one.
+
+**Refusals.** A client drops a refused Event for good, so only one refusal is passed on, always as `resource_denied`: `stream_action_denied`, at exactly the policy revision of the lease the socket holds. The Organization gives that reason when `decide()` refuses with `execution_scope_denied` and the execution's own verified actions leave the action out. No other answer reaches the client, which tries again:
+
+| Answer | Revision | Why it says nothing |
+|---|---|---|
+| `stream_permit_denied` | 0 | A revoked credential looks like a failed call back to the Channel |
+| `invalid_permit`, `invalid_resource` | current | A fault, not a decision |
+| `binding_mismatch` | current | A link or unlink is pending |
+| `execution_scope_denied` | current | Something ended between the check and the decision |
+| `scoped_execution` (`organization.ts:2135`) | current | Allowed, but the credential or grant ends at this moment |
+| `permit_expired` | current | Allowed, but too late to write the permit |
+| No answer in 2 s, or an exception | none | An outage |
+| `stream_action_denied`, older or newer than the lease | other | Older than current policy, or policy has just changed |
+
+**Inbound `proxy`.** One `event`, as today, or a batch of 1 to 50 `events` (`ProxyBatchMessage`), never both. One bad Event refuses the frame. `proxy.raw` is refused without looking at the Agent's mode. One permit for a frame, and the same budgets as a hook. A digest is in the Channel's memory only, never in a table, and an unlink clears it. `ProxyCapture` is split into a parser and `record()`, as B4a-3 did for hooks; `receive()` behaves as before.
+
+**The limit on remembered proxy text (OD-8).** A linked Channel remembers at most 16,000,000 characters of Proxy Events, each counted as the JSON of the recorded Event. After an accepted `proxy` frame has committed, the oldest are forgotten until the rest fit. Hook Events are neither counted nor forgotten. An unlinked Channel has no such limit.
+- **Known limit:** a newly linked Channel can hold more than 16 million characters of legacy proxy text until its first accepted `proxy` frame, which cuts it. The excess cannot grow: on a linked Channel only that frame adds proxy text.
+
+**Where the approved plan and the code disagreed**
+1. `ProxyCapture.receive` cannot run on a linked Channel: it counts a sign of life first, replies with the real reason, and looks Events up through a method that throws there. Hence the split.
+2. `ProxyCapture` has no memory of its own to restore. A digest changes only `recentLocal` and `lastSeq`, and `#commitFrame` already restores the first.
+3. The code did not mark a definite refusal. `stream_action_denied` does.
+4. An Event does not name its execution. `#localMadeBy` does.
+5. "Acked again without being recorded twice" holds only while the Channel remembers the Event. After an eviction, or once it was forgotten, it is recorded again under a new `seq`, and a repeated `file.edit` raises that file's edit count again, with no second row (ADR 0037).
+6. Four more existing expectations said "no answer", beside the closed-frame lists.
+7. Inventory rows W18 and W01 were out of date.
+
+**For part 4 (CLI)**
+- Batch by size as well as by count. A frame over 131,072 characters is dropped without an answer, and a batch of large digests can exceed that.
+- Never send `proxy.raw` to a linked Channel, even if the owner switches the mode. It gets no answer, so it would be sent again for ever.
+- A refused Event is dropped for good. No answer means try again.
+- An Event sent again by a new execution is acked without its content, so the machine does not store it.
+- Also for Package 5: a run that streams needs `channel.subscribe` in its grant.
+
+**For B4a-4b.** The Directive dispatch goes through the fence with `managedRecipientLease` as its `recipient()`, which checks the lease again. That is accepted only while no socket can reach it. Split out who the recipient is, as `#socketExecution` does, before opening W12.
+
+**For B4a-6.** A refused frame leaves no audit row (OD-9). Until that is decided, an admin cannot see in the audit log that an agent's frames were refused.
+
+**Differences from the plan.**
+- A spy on `WebSocket.prototype.send` does see the Channel's sends, and can make one fail. It also sees the test runner's own socket, whose messages are arrays, so the tests look only at messages that are objects.
+- P18 starts with memory already over the limit (the critic's note N1). Starting just under it, mutation 31 would pass.
+- The helpers that only the two new test files need are in those files, because the plan lets `managed-stream-cases.ts` gain only the moved ones.
+
+**Tests.** New `managed-stream-acks.test.ts` (39) and `managed-stream-proxy.test.ts` (32), five more in `managed-stream-frames.test.ts` and one more in `managed-source-inventory.test.ts`. The existing expectations that changed are those of section 6 of the plan and no others.
+
+**Mutations** (`~/code/m1-logs/b4a-4a-2/mutants.log`, one log each). In a scratch copy of the tracked and new files, beside an unmutated control that passed. All 35 checks of the plan, 37 with their variants, fail the test the plan names. Five more, for what else the new tests claim, fail one too: a bad Event skipped instead of refusing the batch, the permit's own resource trusted, a proxy frame that its sender does not pay for, one that its owner and the Channel do not pay for, and remembered text kept on unlink. None survived.

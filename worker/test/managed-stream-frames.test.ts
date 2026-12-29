@@ -1,10 +1,13 @@
-// B4a-3: what an admitted managed socket may send. One frame is open, an agent's `hook`; each runs
+// B4a-3: what an admitted managed socket may send, shown with an agent's `hook`. Each frame runs
 // alone and in order, with its own permit, and commits only if its sender still stands after it.
-// Everything else has no effect, no answer and no sign of life. The Organization, directory,
-// admission and sockets are real; a test replaces one authority call only to place a race or fault.
+// Everything else has no effect and no sign of life, and gets no answer unless the agent may not
+// write at all. The answers have their own tests (managed-stream-acks.test.ts), and so has the other
+// open frame, `proxy` (managed-stream-proxy.test.ts). The Organization, directory, admission and
+// sockets are real; a test replaces one authority call only to place a race or fault.
 import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentId } from "../../shared/src/index";
+import type { VerifiedExecution } from "../../shared/src/m1";
 import { MANAGED_TOUCHED_FILES } from "../src/hook-capture";
 import {
   CHANNEL_LIMIT,
@@ -58,7 +61,7 @@ afterEach(() => {
 });
 
 describe("an agent's hook", () => {
-  it("records its file edit for the owner to read, with one permit, two audit records and no answer", async () => {
+  it("records its file edit for the owner to read, with one permit, two audit records and one ack", async () => {
     const f = await subscribed();
     const stream = await open(f, { token: f.credential });
     const watching = await open(f, { token: f.token });
@@ -70,7 +73,8 @@ describe("an agent's hook", () => {
           .toArray()
           .map(({ body }) => JSON.parse(body)),
       );
-    stream.ws.send(hook(f.targetId, edit("src/a.ts")));
+    const sent = edit("src/a.ts");
+    stream.ws.send(hook(f.targetId, sent));
     await until("the edit to be recorded", async () => (await paths(f)).length > 0, 3000);
 
     const response = await nativeFetch(
@@ -89,8 +93,12 @@ describe("an agent's hook", () => {
         actor: { kind: "execution", executionId: f.executionId },
         resource: { operation: "frame.hook", targetId: f.executionId },
       });
-    // Nothing is sent on a linked Channel yet, to the sender or to anyone else.
-    expect(stream.messages).toEqual([]);
+    // The sender alone hears of it, with its Event as recorded.
+    const recorded = await inside(f, (object) => object.recentLocal.get(sent.id));
+    expect(recorded).toMatchObject(sent);
+    expect(stream.messages.map((text) => JSON.parse(String(text)))).toEqual([
+      { type: "hook.ack", recorded: [sent.id], events: [recorded] },
+    ]);
     expect(watching.messages).toEqual([]);
     expect(stream.closed()).toBeNull();
     await inside(f, (_object, state) => {
@@ -156,9 +164,15 @@ describe("an agent's hook", () => {
       f,
       (_object, state) => state.storage.sql.exec<{ id: string }>("SELECT id FROM events WHERE type='update'").one().id,
     );
-    await send(f, hook(f.targetId, edit("src/taken.ts", taken), edit("src/new.ts")));
+    const own = edit("src/new.ts");
+    await send(f, hook(f.targetId, edit("src/taken.ts", taken), own));
     expect(await paths(f)).toEqual(["src/new.ts"]);
-    expect(stream.messages).toEqual([]);
+    await until("the ack", () => stream.messages.length > 0, 2000);
+    const recorded = await inside(f, (object) => object.recentLocal.get(own.id));
+    expect(recorded).toMatchObject(own);
+    expect(stream.messages.map((text) => JSON.parse(String(text)))).toEqual([
+      { type: "hook.ack", recorded: [taken, own.id], events: [recorded] },
+    ]);
   });
 
   it("keeps command text and tool arguments out of every table, on both sides", async () => {
@@ -226,16 +240,6 @@ describe("an agent's hook", () => {
 describe("a frame with no effect: the socket stays open, unanswered, and no permit is asked for", () => {
   const id = () => crypto.randomUUID();
   const deferred: Record<string, object> = {
-    proxy: {
-      event: {
-        id: "00000000-0000-4000-8000-000000000001",
-        type: "proxy.digest",
-        payload: {
-          ...{ model: "m", reply: "r", toolCalls: [], maskedSecrets: 0 },
-          ...{ inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
-        },
-      },
-    },
     "delivery.ack": { ids: ["d1"] },
     "directive.ack": { ids: ["d1"] },
     "interrupt.attach": { history: true },
@@ -369,7 +373,8 @@ describe("a frame with no effect: the socket stays open, unanswered, and no perm
     const ids = await queued();
     stream.ws.send(JSON.stringify({ type: "directive.ack", agent: f.targetId, ids }));
     stream.ws.send(JSON.stringify({ type: "interrupt.attach", agent: f.targetId, history: true }));
-    stream.ws.send(hook(f.targetId, edit("after.ts")));
+    const after = edit("after.ts");
+    stream.ws.send(hook(f.targetId, after));
     await until("the hook behind them", async () => (await paths(f)).length === 1, 3000);
     expect(await queued()).toEqual(ids);
     await inside(f, (_object, state) => {
@@ -378,7 +383,12 @@ describe("a frame with no effect: the socket stays open, unanswered, and no perm
     });
     await direct("and this");
     await until("the second to queue", async () => (await queued()).length === 2, 3000);
-    expect(stream.messages).toEqual([]);
+    // Only its own hook's ack, and no Directive.
+    const recorded = await inside(f, (object) => object.recentLocal.get(after.id));
+    expect(recorded).toMatchObject(after);
+    expect(stream.messages.map((text) => JSON.parse(String(text)))).toEqual([
+      { type: "hook.ack", recorded: [after.id], events: [recorded] },
+    ]);
   });
 
   it("closes the socket with 4403 when its lease lapsed", async () => {
@@ -399,14 +409,16 @@ describe("a frame with no effect: the socket stays open, unanswered, and no perm
 });
 
 describe("the Organization or local storage refuses: nothing is recorded and the socket stays open", () => {
-  async function refused(f: Fixture, prepare: () => Promise<unknown>) {
+  /** `answers`: what the sender of the frame, whose one Event has this ID, is told. */
+  async function refused(f: Fixture, prepare: () => Promise<unknown>, answers: (id: string) => object[] = () => []) {
     const stream = await open(f, { token: f.credential });
     await prepare();
     const before = await world(f);
-    await send(f, hook(f.targetId, edit("x")));
+    const event = edit("x");
+    await send(f, hook(f.targetId, event));
     expect((await world(f)).channel).toEqual(before.channel);
     expect(await signsOfLife(f)).toEqual(NO_SIGN);
-    expect(stream.messages).toEqual([]);
+    expect(stream.messages.map((text) => JSON.parse(String(text)))).toEqual(answers(event.id));
     expect(stream.closed()).toBeNull();
     return { before, stream };
   }
@@ -422,9 +434,13 @@ describe("the Organization or local storage refuses: nothing is recorded and the
       expiresAt: Date.now() + 600_000,
     });
     let calls = { count: 0 };
-    const { before } = await refused(f, async () => {
-      calls = await permits(f);
-    });
+    const { before } = await refused(
+      f,
+      async () => {
+        calls = await permits(f);
+      },
+      (id) => [{ type: "hook.refused", ids: [id], reason: "resource_denied" }],
+    );
     expect(calls.count).toBe(1);
     expect((await world(f)).organization).toEqual(before.organization);
   });
@@ -1153,7 +1169,7 @@ describe("Organization.issueStreamPermit", () => {
     return { f, subject, good };
   }
 
-  it("issues a two-second permit for the subject's own hook, and nothing else it could ask for", async () => {
+  it("issues a two-second permit for the subject's own hook, and none for anything but its own open frames", async () => {
     const { f, subject, good } = await asking();
     const second = await secondAgent(f);
     const issued = await f.org.issueStreamPermit(good);
@@ -1202,7 +1218,7 @@ describe("Organization.issueStreamPermit", () => {
       ["another action it holds", { ...good, action: "channel.update.read" }],
       ["an action it does not hold", { ...good, action: "task.update" }],
       ["another operation", { ...good, resource: { ...resource, operation: "update.append" } }],
-      ["a frame of a later slice", { ...good, resource: { ...resource, operation: "frame.proxy" } }],
+      ["a frame of a later slice", { ...good, resource: { ...resource, operation: "frame.directive.ack" } }],
       ["no resource", { ...good, resource: undefined }],
       ["another Workspace", { ...good, resource: { ...resource, id: `${f.organizationId}:other` } }],
       ["another Organization", { ...good, resource: { ...resource, organizationId: crypto.randomUUID() } }],
@@ -1214,6 +1230,88 @@ describe("Organization.issueStreamPermit", () => {
       expect(await f.org.issueStreamPermit(input as Ask), label).toMatchObject({ ok: false, status: 403 });
     expect(await count()).toBe(before);
     expect((await f.org.issueStreamPermit(good)).ok).toBe(true);
+  });
+
+  it("issues one for the subject's own proxy, for that operation only", async () => {
+    const { f, good } = await asking();
+    const resource = { ...good.resource, operation: "frame.proxy" };
+    expect(await f.org.issueStreamPermit({ ...good, resource })).toMatchObject({
+      ok: true,
+      value: { actor: { kind: "execution", executionId: f.executionId }, action: good.action, resource },
+    });
+  });
+
+  it("answers a credential that cannot be verified with revision 0, whatever is wrong with it", async () => {
+    const { f, subject, good } = await asking();
+    const unverified = { ok: false, status: 403, reason: "stream_permit_denied", policyRevision: 0 };
+    const ask = (part: object) => f.org.issueStreamPermit({ ...good, subject: { ...subject, ...part } });
+    expect(await ask({ credentialId: "none" })).toEqual(unverified);
+    expect(await ask({ credentialGeneration: 2 })).toEqual(unverified);
+    await command(f, { kind: "execution.revoke", executionId: f.executionId });
+    expect(await ask({})).toEqual(unverified);
+  });
+
+  const revision = async (f: Fixture) => (await f.org.metadata(f.actor))?.policyRevision ?? 0;
+  const NO_WRITE = SUBSCRIBE.filter((action) => action !== "channel.update.write");
+  it.each<[string, (f: Fixture) => Promise<unknown>]>([
+    [
+      "grant",
+      (f) =>
+        command(f, {
+          kind: "grant.put",
+          principalId: f.principalId,
+          workspaceId: f.workspaceId,
+          actions: NO_WRITE,
+          constraints: {},
+          expiresAt: Date.now() + 600_000,
+        }),
+    ],
+    ["Workspace policy", (f) => command(f, { kind: "identity.policy", workspaceId: f.workspaceId, actions: NO_WRITE })],
+  ])(
+    "says stream_action_denied, at the current revision, when the %s leaves the action out",
+    async (_label, change) => {
+      const { f, good } = await asking();
+      const before = await revision(f);
+      await change(f);
+      const policyRevision = await revision(f);
+      expect(policyRevision).toBeGreaterThan(before);
+      for (const operation of ["frame.hook", "frame.proxy"])
+        expect(await f.org.issueStreamPermit({ ...good, resource: { ...good.resource, operation } })).toEqual({
+          ok: false,
+          status: 403,
+          reason: "stream_action_denied",
+          policyRevision,
+        });
+    },
+  );
+
+  it("keeps the reason of a refusal that may pass, although it is at the current revision", async () => {
+    const { f, good } = await asking();
+    const policyRevision = await revision(f);
+    expect(policyRevision).toBeGreaterThan(0);
+    const refusal = (reason: string) => ({ ok: false, status: 403, reason, policyRevision });
+    expect(await f.org.issueStreamPermit({ ...good, generation: 2 })).toEqual(refusal("binding_mismatch"));
+
+    // Out of scope although the verified actions include it: something ended between the two.
+    const verified: string[][] = [];
+    await runInDurableObject(f.org, (object) => {
+      const inner = object as unknown as { channelDecision?: (input: unknown, actor: VerifiedExecution) => unknown };
+      inner.channelDecision = (_input, actor) => {
+        delete inner.channelDecision;
+        verified.push(actor.actions);
+        return refusal("execution_scope_denied");
+      };
+    });
+    expect(await f.org.issueStreamPermit(good)).toEqual(refusal("execution_scope_denied"));
+    expect(verified).toEqual([expect.arrayContaining(["channel.update.write"])]);
+    expect((await f.org.issueStreamPermit(good)).ok).toBe(true);
+
+    await runInDurableObject(f.org, (_object, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO binding_operations SELECT 'unlinking','unlinking',json_set(body,'$.id','unlinking','$.phase','pending') FROM binding_operations LIMIT 1",
+      );
+    });
+    expect(await f.org.issueStreamPermit(good)).toEqual(refusal("binding_mismatch"));
   });
 
   it.each([

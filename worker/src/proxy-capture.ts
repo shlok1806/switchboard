@@ -13,6 +13,9 @@
 // - Each is about the Task the Agent works on as it arrives (its newest Claim not yet
 //   finished), as Hook Events are (#56, #88).
 //
+// A linked Channel takes digests only and calls `parseProxyDigests` and `record` itself, not
+// `receive`: who sent a frame, and whether it may, are decided before and around them.
+//
 // Raw Proxy Events are for the Dashboard only: nothing may deliver one into an
 // Agent. Every path into an Agent goes through `agentDeliverable` (shared/src/proxy.ts).
 
@@ -31,6 +34,7 @@ import type {
 } from "../../shared/src/index";
 import {
   MAX_HOOK_ARG_LENGTH,
+  MAX_PROXY_EVENTS_PER_MESSAGE,
   MAX_PROXY_MODEL_LENGTH,
   MAX_PROXY_REPLY_LENGTH,
   MAX_PROXY_TOOL_CALLS,
@@ -39,6 +43,12 @@ import {
   truncate,
 } from "../../shared/src/index";
 import type { Refusal } from "./agents";
+
+/**
+ * The most characters of Proxy Events a linked Channel remembers, each counted as the JSON of the
+ * recorded Event; past it, the oldest go (OD-8). An unlinked Channel has no such limit.
+ */
+export const MANAGED_PROXY_CHARACTERS = 16_000_000;
 
 /** What the Proxy Capture needs from the Channel that hosts it. */
 export interface ProxyCaptureHost {
@@ -147,6 +157,40 @@ function parseEvent(raw: unknown): Parsed<ProxyEvent> {
   };
 }
 
+/** Checks the Events of a frame to a linked Channel: digests only, in any Proxy mode. One bad Event refuses them all. */
+export function parseProxyDigests(raw: unknown): Parsed<ProxyEvent[]> {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PROXY_EVENTS_PER_MESSAGE) {
+    return { ok: false, reason: `"events" must hold 1 to ${MAX_PROXY_EVENTS_PER_MESSAGE} Events.` };
+  }
+  const events: ProxyEvent[] = [];
+  for (const item of raw) {
+    const parsed = parseEvent(item);
+    if (!parsed.ok) return parsed;
+    if (parsed.value.type !== "proxy.digest") return { ok: false, reason: "A linked Channel takes digests only." };
+    events.push(parsed.value);
+  }
+  return { ok: true, value: events };
+}
+
+/** How long each remembered Proxy Event is, computed once. */
+const lengths = new WeakMap<ChannelEvent, number>();
+
+/**
+ * Forgets the oldest Proxy Events of `events`, which is in the order they were recorded, until the
+ * rest hold at most `MANAGED_PROXY_CHARACTERS`. Hook Events are neither counted nor forgotten.
+ */
+export function forgetOldProxyText(events: Map<string, ChannelEvent>): void {
+  let characters = 0;
+  for (const [id, event] of [...events].reverse()) {
+    if (event.capture !== "proxy") continue;
+    const length = lengths.get(event) ?? JSON.stringify(event).length;
+    lengths.set(event, length);
+    characters += length;
+    // It stays over the limit from the first that does not fit, so everything older goes too.
+    if (characters > MANAGED_PROXY_CHARACTERS) events.delete(id);
+  }
+}
+
 export class ProxyCapture {
   constructor(private readonly host: ProxyCaptureHost) {}
 
@@ -167,29 +211,33 @@ export class ProxyCapture {
       return refuse(`Agent ${agent} is in digest mode: its Person has not chosen raw.`);
     }
 
-    const event = parsed.value;
-    const actor = { kind: "agent", agentId: agent as AgentId } as const;
-    // The model turn is about the Task the Agent works on as it arrives.
-    const task = this.host.currentTask(agent as AgentId);
-    const about = task === null ? {} : { task };
-    const stored =
-      event.type === "proxy.raw"
-        ? this.host.appendOnce(event.id, {
-            type: "proxy.raw",
-            actor,
-            capture: "proxy",
-            ...about,
-            payload: event.payload,
-          })
-        : this.host.appendOnce(event.id, {
-            type: "proxy.digest",
-            actor,
-            capture: "proxy",
-            ...about,
-            payload: event.payload,
-          });
     // As recorded, so the wrapper keeps it in its machine's local store (ADR 0037).
-    const kept = stored ?? this.host.recorded(event.id);
-    return { type: "proxy.ack", id: event.id, ...(kept === null ? {} : { event: kept }) };
+    const [kept] = this.record(agent as AgentId, [parsed.value], (id) => this.host.recorded(id));
+    return { type: "proxy.ack", id: parsed.value.id, ...(kept?.event ? { event: kept.event } : {}) };
+  }
+
+  /**
+   * Records checked Events of Agent `agent` and gives each as recorded, in order. One the Channel
+   * already had is looked up with `known`, and is null when that does not give it: on a linked
+   * Channel the ID may be someone else's Event. Synchronous, so it can run inside a transaction.
+   */
+  record(
+    agent: AgentId,
+    events: readonly ProxyEvent[],
+    known: (id: string) => ChannelEvent | null = () => null,
+  ): { id: string; event: ChannelEvent | null }[] {
+    // A model turn is about the Task the Agent works on as it arrives.
+    const task = this.host.currentTask(agent);
+    return events.map((event) => ({
+      id: event.id,
+      event:
+        this.host.appendOnce(event.id, {
+          type: event.type,
+          actor: { kind: "agent", agentId: agent },
+          capture: "proxy",
+          ...(task === null ? {} : { task }),
+          payload: event.payload,
+        } as Parameters<ProxyCaptureHost["appendOnce"]>[1]) ?? known(event.id),
+    }));
   }
 }

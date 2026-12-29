@@ -207,8 +207,8 @@ export class HookCapture {
 
   /**
    * Records checked Events of Agent `agent` and gives them as recorded. One the Channel
-   * already had is looked up with `known`; a linked Channel passes none, since that ID may be
-   * another Agent's Event. `maxFiles` caps the Agent's touched files, which a linked Channel does.
+   * already had is looked up with `known`; on a linked Channel that gives only what the same
+   * Agent and execution sent, since the ID may be someone else's Event. `maxFiles` caps the Agent's touched files, which a linked Channel does.
    * Synchronous, so it can run inside a transaction: one that rolls back must then `restore` what
    * `remembered` gave before.
    */

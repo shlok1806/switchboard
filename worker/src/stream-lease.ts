@@ -39,6 +39,16 @@ export const LEASE_RENEW_AHEAD_MS = 2500;
 /** The least time between two tries, so an unavailable authority is retried, not spun on. */
 export const LEASE_RETRY_MS = 250;
 
+/** How long an answer to a frame may still be sent, counted from before the Organization was asked. */
+export const ANSWER_MS = 2000;
+
+/**
+ * Why `issueStreamPermit` refuses an execution whose verified actions leave out the frame's own:
+ * the one refusal that stands until policy changes. Only this one is passed on to a client, which
+ * drops what was refused. Every other refusal may be gone on the next try.
+ */
+export const STREAM_ACTION_DENIED = "stream_action_denied";
+
 /** Synchronous boundary; never extends the authority's absolute deadline. */
 export function streamLeaseCurrent(
   lease: StreamLease | null | undefined,

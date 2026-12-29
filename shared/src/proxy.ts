@@ -40,6 +40,18 @@ export interface ProxyCaptureMessage {
   event: ProxyEvent;
 }
 
+/**
+ * Wrapper to a linked Channel: Proxy Digests of one Agent, 1 to `MAX_PROXY_EVENTS_PER_MESSAGE` in
+ * one frame. A linked Channel also takes a digest as a `ProxyCaptureMessage`. It never takes a
+ * `proxy.raw`, whatever the Agent's Proxy mode: one in the batch leaves the whole frame unread and
+ * unanswered.
+ */
+export interface ProxyBatchMessage {
+  type: "proxy";
+  agent: AgentId;
+  events: ProxyEvent[];
+}
+
 /** Channel to wrapper, sent to that socket only. A refused Event is not retried. */
 export type ProxyCaptureReply =
   /** `event`: the Event as the Channel recorded it, for the machine's local store (ADR 0037). */
@@ -49,6 +61,9 @@ export type ProxyCaptureReply =
 export interface SetProxyModeRequest {
   mode: ProxyMode;
 }
+
+/** Most Events in one `ProxyBatchMessage`. */
+export const MAX_PROXY_EVENTS_PER_MESSAGE = 50;
 
 /** The most bytes of the request and of the response body a Raw Proxy Event keeps. */
 export const RAW_PROXY_CAP_BYTES = 256 * 1024;
