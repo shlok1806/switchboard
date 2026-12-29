@@ -3087,7 +3087,7 @@ A Takeover still stores the last Update in its Event, inside Switchboard. What a
 
 ### The history page on busy Channels
 
-Plan: `m1/p3/B4A4A_3A_PLAN.md` (OD-23), built in two halves. Half A asks the Organization fewer questions. Half B, which is not built yet, reads fewer rows.
+Plan: `m1/p3/B4A4A_3A_PLAN.md` (OD-23), built in two halves. Half A asks the Organization fewer questions. Half B reads fewer rows.
 
 #### Half A: one question for all running agents
 
@@ -3137,12 +3137,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 
 **What an administrator sees in the audit log.** Lower counts. An Event from an agent's earlier run used to add one to the denial `historical_enrollment_required` each time it was read. Now a check adds one for each distinct reason, whatever the number of Events or agents, so a hidden earlier run is counted once per window. The row names the first agent the reason applies to, and its operation is `history.runs` when the check was about several. As before there is one row a minute for each reader, Workspace, action and reason. An agent that is refused (`target_enrollment_required`) is asked about only once in a read.
 
-**What can still fail after half A**
-1. **More than 10,000 stored Events, and too few visible ones to fill the page: 503 `managed_read_unavailable`.** The limit still counts every row of every type that the SQL returns, before the request's own filters. Half B is for this.
-2. **A policy change anywhere in the Organization while the page is read: 404.** Every end of an agent's run is one. The Dashboard does not try again; the person must reload. A shorter read meets this less often.
-3. **More than 2,000 ms since the first check: 404,** as before. The checks run one after another, so production delays count that many times. They were not measured.
-4. **The grant of an admitted agent runs out within those two seconds: 404,** now even if none of its rows is on the page. A retry works.
-5. **The Organization cannot be reached: 503 `authority_unavailable`,** with nothing partial.
+**What can still fail** is listed once for both halves, at the end of half B.
 
 **The same fault elsewhere.** Read in the code, not measured and not fixed. `history.runs` can serve these later.
 
@@ -3159,8 +3154,80 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 - The executor refuses an allowed `history.runs` that comes back without `runs` at release. When a window is read, the Channel admits nobody on such an answer. The plan did not cover this; the real Organization never gives it.
 - A check about one agent reads the stored runs twice: `consentTarget` in `channelDecision`, then `#latestRuns`.
 - `admit` looks at each association again after the answer, as planned, but no mutation of its own shows it: `admits` looks once more before each row, so by reading, removing the first look changes nothing a reader sees.
-- `refused()` is built and not used. Half B needs it.
+- `refused()` was built here; only half B uses it.
 
 **Tests.** New `worker/test/managed-history-busy.test.ts` (32): B1 to B11 and E1 of the plan, and three more about which rows and agents are asked about. No existing test changed. Log: `~/code/m1-logs/b4a-4a-3a/managed-history-busy.log`.
 
 **Mutations** (`~/code/m1-logs/b4a-4a-3a/mutants.log`, one log each). In a scratch copy, beside an unmutated control that passed. 43 were run: the plan's 1 to 19, and 24 more for the validation, the critic's points and which rows are asked about. 42 are caught, each by the test it names. The one that survives, `7-one-rule`, is an equivalent mutant: it drops only the explicit rule that a run's owner is an active member, and `effectiveActions` refuses the same owners for the same run, with the same reason. Mutation 7 drops both and is caught.
+
+#### Half B: the SQL leaves out rows that nobody can see
+
+**What was wrong.** One read may take at most 10,000 rows from storage. That limit counted every stored Event the SQL returned: of any type, by anybody, and before the request's own filters. A Channel with more than 10,000 Events and too few visible ones to fill the page answered 503 `managed_read_unavailable`, every time.
+
+**What changed**
+- **The SQL.** `managedEventWindow` in `worker/src/managed-history.ts` replaces both queries of the history. It returns an Event only if it matches the request's `agent=`, `task=` or `type=wake` and is one of these: an Update with a stamp of the Workspace linked now; or an Update without a stamp, a wake or a presence Event by an agent whose association is active. Someone the Organization refused earlier in the same read is left out as well. `ids=` keeps its own query (`managedEventsById`).
+- **It decides nothing.** The JavaScript rules of half A and of Update visibility are unchanged. They still look at every returned row, and the checks at release are the same.
+- **The indexes.** No filter: `events_said` for Updates and `events_by_agent` for wakes and presence, merged by `seq`. `type=wake`: `events_wakes`. `agent=`, with or without `task=`: `events_by_agent`. `task=`: `events_by_task`. The next window starts after the last row that the merge kept. No index is new.
+- **An index that is not built yet:** the read works as before this step, with its limit. **An index that is too large to be built:** the same conditions in one walk of the table (`NOT INDEXED`), which stops when the window is full.
+- **Who was refused.** `managedUpdateReads` has `refused()`: the authors that an answer left out, each with its kind, its verified ID and the Agent ID. A refusal of a whole check adds nobody. `runningAuthors.refused()` was built in half A. Both last for one read, whose policy revision cannot change.
+- Reads create nothing: they look whether `managed_update_sources` and `m1_agent_executions` exist.
+
+**What did not change.** Which rows a reader may see, their order, `cursor` and `more` (B18 compares the bytes with and without hidden rows of 41 kinds). No Event is read before the reader is admitted (B23). The limits of 1,000 rows a window and 10,000 a read stay, and count the rows that the SQL returns. They no longer bound the rows that SQLite reads. The unlinked Channel's readers are not touched.
+
+**What an administrator sees in the audit log.** An author who is hidden (`author_hidden`) is now asked about once in a read, not once in each window, so that count is lower too.
+
+**Measured (M2, M3 and M4 of the plan).** On this Mac, with a real Organization and Channel; five reads by a Person and five by an agent, in two runs, so 20 reads for each number. Medians in ms, and rows read by SQLite in one request, for commit `d16211b` ("before") and this code ("after"). Raw logs `b-m234-*-raw.log`, `b-m1-*-raw.log` and `b-small-*-raw.log` in `~/code/m1-logs/b4a-4a-3a/`. A local time proves nothing about production.
+
+| `tail=1000` | Before | After |
+|---|---|---|
+| **M2.** 50,000 old Updates by Persons behind 100 visible rows | 503 | 43.5 ms, 101,000 rows read |
+| **M3.** 50,000 `tool.call` Events by 20 running agents, all older than 2,500 visible rows | 50.5 ms, 8,200 read | **101 ms**, 65,800 read |
+| M3, all newer than them | 503 | 100 ms, 63,300 read |
+| M3, between them | 503 | 113 ms, 81,500 read |
+| **M4.** `events_by_agent` too large, 100 visible rows: 100,000 Events | 503 | 24 ms, 101,200 read |
+| M4, 300,000 Events | 503 | 45 ms, 301,200 read |
+| M4, 1,000,000 Events (not in the plan) | 503 | 118 ms, 1,001,200 read |
+| M4 with `agent=`: 100,000, 300,000 and 1,000,000 | 503 | 20.5, 44 and 125 ms; 100,600, 300,600 and 1,000,600 read |
+
+- The slowest single read was 393 ms. All are far below the plan's threshold of 1,000 ms, so the step it had decided for M3 (keep the unused rows of a scan for the next window) is not built.
+- **The size at which M4 would pass 2,000 ms:** about 17 to 19 million Events, if the time keeps growing in a straight line from these three sizes. This is an estimate for this Mac, not a measurement.
+- **M1 again:** `tail=1000` over 2,500 visible presence Events takes 51 to 126 ms, before 51 to 119 ms. With up to 300 agents it is 0 to 5.5 ms slower; with 1,000 it was 5.5 ms faster in one case and 17 ms slower in the other.
+
+**Small pages read more rows and got slower on a busy Channel.** Every one of these was a 200 before and is one now.
+
+| | `after=0&limit=1` | `tail=1` | `tail=20` | `tail=50` | Rows read by `tail=1` |
+|---|---|---|---|---|---|
+| M2 | (503 before) | 11, now 22.5 | 12, now 23 | 13, now 25 | 1,000, now 50,500 |
+| M3, calls older | (503 before) | 12, now 30 | 13, now 31 | 14, now 32.5 | 1,100, now 24,200 |
+| M3, calls newer | 11, now 30.5 | (503 before) | (503 before) | (503 before) | |
+| M3, calls between | 82, now 51 | 11, now 47.5 | 11, now 45 | 12, now 47 | 1,100, now 40,200 |
+| M4, 100,000 | 10.5, now 19 | 10, now 19.5 | 11, now 21.5 | (503 before) | 1,100, now 100,500 |
+| M4, 300,000 | 11, now 39 | 10, now 42 | 11, now 42 | (503 before) | 1,100, now 300,500 |
+| M4, 1,000,000 | 11, now 110 | 10, now 114 | 11, now 118.5 | (503 before) | 1,100, now 1,000,500 |
+
+- `after=0` in "M3, calls newer" went from 31 to 51 ms. In M1's cases, with only visible rows, small pages are up to 6 ms slower.
+- **Cause.** A window has up to 1,000 rows whatever the page's size. Before, the SQL took the next 1,000 rows of the table and stopped. Now it looks for 1,000 visible ones. When there are fewer, it reads to the end of the table or index. The scan of `events_by_agent` always reads all later (or earlier) Events of every running agent, because it must sort them by `seq`.
+- **This meets the plan's stop condition** (a page that answered 200 takes longer), so the builder reported it to the overseer. No page that was a 200 became an error.
+- **Tried in a scratch copy, not built:** take the first window of a read with the old SQL, and the new SQL only from the second (`b-variant-*-raw.log`, ten reads each). Then all these small pages are as fast as before, and the first row of M3 takes 81 ms instead of 101. Most pages that need the new SQL then take 9 to 17 ms longer than with the code as built; M4 with 1,000,000 Events takes 40 ms longer, and M3 between them 22 ms less. Test B20 would have to allow the 1,000 rows of that first window.
+
+**What can still fail**
+1. **A policy change anywhere in the Organization while the page is read: 404.** Every end of an agent's run is one. The Dashboard does not try again; the person must reload. A shorter read meets this less often.
+2. **More than 2,000 ms since the first check: 404,** as before. The checks run one after another, so production delays count that many times. They were not measured.
+3. **The grant of an admitted agent runs out within those two seconds: 404,** now even if none of its rows is on the page. A retry works.
+4. **The Organization cannot be reached: 503 `authority_unavailable`,** with nothing partial.
+5. **An index still waits for the daily write budget:** a request that needs it works as before half B, 503 past 10,000 Events of any type included. On a linked Channel an index is built only when the Channel object starts, on a later UTC day. So this lasts days, and longer on a Channel that never goes idle. A Channel that had these indexes from the start is not affected.
+6. **An index that is too large, on a very large table:** the walk may pass 2,000 ms, which is a 404.
+7. **More than 10,000 returned rows that turn out hidden: 503.** That needs more than 10,000 rows from earlier runs of agents that are running again; or more than 10,000 Updates without a stamp, addressed to particular agents, by running agents; or about ten refused authors or agents, each met for the first time in a window that it fills alone.
+
+**Cost.** On a linked Channel whose index is too large, every page load may read the whole table, small pages included. The free plan allows 5 million rows read a day for the account (ADR 0040), so one load of a table of 100,000 Events is about 2% of it. The Channel answers nothing else while the query runs.
+
+**Differences from the plan**
+- A table that does not exist is looked for again at each window, not once per read. The first Update with a stamp may be stored while a page is read. A reader who goes on from that page's cursor would otherwise never see it. A test shows this (mutation y1).
+- `type=wake` looks up no stamp: only an Update can have one.
+- When no agent is running and no Update has a stamp yet, no Event is read at all.
+
+**Existing tests.** Three fixtures were corrected (OD-31), no assertion: `bareChannel` in `managed-helpers.ts` has `historyIndexes`, both sets empty; `store` in `managed-update-visibility.test.ts` and the insert in `managed-history-selectors.test.ts` also write `actor_kind` and `actor_id`, as `insert` does.
+
+**Tests.** `worker/test/managed-history-busy.test.ts` has 28 more, 60 in all: B12 to B23, and three about the refused authors, the first stamp and the missing tables.
+
+**Mutations** (same `mutants.log`). 23 more, each caught by the test it names: 9b (a refused reader gets the agents' ranges without a crash), the plan's 20 to 34, and 7 of our own (21b, 33b, y1 to y5). 12 to 19 were run again on this code and are caught again. Both controls passed.

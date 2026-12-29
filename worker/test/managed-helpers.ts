@@ -27,6 +27,7 @@ export function bareChannel(
 ): Channel {
   return Object.assign(Object.create(Channel.prototype) as Channel, {
     binding,
+    historyIndexes: { built: new Set(), tooLarge: new Set() },
     staleClaims: { takeLostClaims: () => [] },
     relay: { takeDeliveries: () => [] },
     directives: { takeDirectives: () => [] },

@@ -13,7 +13,7 @@ import { dispatchManagedEffect } from "./managed-effect-dispatch";
 import { ManagedEffectProvenances } from "./managed-effect-provenance";
 import { FrameLimits, FrameQueues, type ManagedFrame, parseManagedFrame } from "./managed-frames";
 import { managedGitHubRead } from "./managed-github";
-import { managedHistoryQuery, managedStoredEvent, managedStoredWindow } from "./managed-history";
+import { managedEventsById, managedEventWindow, managedHistoryQuery, managedStoredEvent } from "./managed-history";
 import { extendedHistory, HistoryCursors } from "./managed-history-selectors";
 import { managedLibrarian } from "./managed-librarian";
 import { ManagedLocalHistory } from "./managed-local-history";
@@ -1593,6 +1593,18 @@ export class Channel extends DurableObject<Env> {
             settle: running.settle,
           };
           // Explicit exhaustion uses an empty SQL window, never a short window.
+          const storedWindow = managedEventWindow<EventRow>({
+            sql: this.ctx.storage.sql,
+            indexes: this.historyIndexes,
+            workspace: binding.workspace,
+            forward: selection?.direction !== "backward",
+            start: selection ? boundary : query.after,
+            agent: selection?.agent,
+            task: selection?.task,
+            wakes: query.wakes,
+            refusedAuthors: updates.refused,
+            refusedAgents: running.refused,
+          });
           constituents.push({
             id: "events",
             authorization: { ...input, action: "channel.update.read" },
@@ -1623,26 +1635,12 @@ export class Channel extends DurableObject<Env> {
               },
             },
             readWindow: async (position, limit) => {
-              if (!selection) return managedStoredWindow<EventRow>(this.ctx.storage.sql, query, position, limit);
-              if (selection.source !== "stored") this.managedHistoryAdapter ??= new ManagedLocalHistory();
+              if (query.ids) return managedEventsById<EventRow>(this.ctx.storage.sql, query.ids);
+              if (selection && selection.source !== "stored") this.managedHistoryAdapter ??= new ManagedLocalHistory();
               // No holder is eligible until native enrollment, local ceiling AND B4
               // recipient lease exist. Unavailability is not exhaustion evidence.
-              if (selection.source === "local") return { rows: [], nextInternal: null, exhausted: true };
-              const forward = selection.direction === "forward";
-              const rows = this.ctx.storage.sql
-                .exec<EventRow>(
-                  forward
-                    ? "SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?"
-                    : "SELECT * FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ?",
-                  position === null ? boundary : Number(position),
-                  limit,
-                )
-                .toArray();
-              return {
-                rows: rows.map((row) => ({ key: row.id, value: row })),
-                nextInternal: rows.length ? String(rows.at(-1)?.seq) : null,
-                exhausted: rows.length === 0,
-              };
+              if (selection?.source === "local") return { rows: [], nextInternal: null, exhausted: true };
+              return storedWindow(position, limit);
             },
           });
           // AV is an independently protected constituent, admitted before any Event scan.

@@ -233,14 +233,17 @@ const store = (f: Fixture, { text, actor, task, to, type = "update", payload, at
   insideFrames(f, (_object, state) => {
     const { sql } = state.storage;
     const id = `stored-${crypto.randomUUID()}`;
+    const by = (actor ?? { kind: "agent", agentId: f.targetId }) as { kind: string; agentId?: string; person?: string };
     sql.exec(
-      "INSERT INTO events (id,at,type,actor,task,payload) VALUES(?,?,?,?,?,?)",
+      "INSERT INTO events (id,at,type,actor,task,payload,actor_kind,actor_id) VALUES(?,?,?,?,?,?,?,?)",
       id,
       at ?? new Date().toISOString(),
       type,
-      JSON.stringify(actor ?? { kind: "agent", agentId: f.targetId }),
+      JSON.stringify(by),
       task ?? null,
       JSON.stringify(payload ?? { text, ...(to ? { to } : {}) }),
+      by.kind,
+      by.agentId ?? by.person ?? null,
     );
     if (stamp) {
       new ManagedUpdateSources(sql);

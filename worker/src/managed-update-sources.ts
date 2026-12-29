@@ -74,7 +74,15 @@ export interface UpdateReads {
    * agent's is readable while its execution is active.
    */
   find(event: string): SafeUpdate | null | undefined;
+  /** The authors that the Organization left out of an answer in this read, as `refusalKey` writes them. */
+  refused(): readonly string[];
 }
+
+/** The Agent ID belongs to it: a wrong stamp must not hide another agent's own Updates. */
+const refusalKey = (author: UpdateAuthor) =>
+  JSON.stringify(
+    author.kind === "person" ? [author.kind, author.personId, null] : [author.kind, author.executionId, author.agentId],
+  );
 
 /**
  * The one set of rules for reading Updates that have a stamp, for the history and the summary. The
@@ -116,12 +124,14 @@ export function managedUpdateReads(options: {
     return mayReadTasks;
   };
   const found = new Map<string, { author: UpdateAuthor; update: SafeUpdate } | null>();
+  const refused = new Set<string>();
 
   return {
     find: (event) => {
       const row = found.get(event);
       return row ? row.update : row;
     },
+    refused: () => [...refused],
     shared: {
       ...(options.tasks === "filter" ? { open: askTasks } : {}),
       async admit(rows: readonly QueryRow[], check: SharedCheck) {
@@ -155,6 +165,10 @@ export function managedUpdateReads(options: {
         );
         const positions = new Set(answer?.authors);
         const admitted = entries.filter((_, position) => positions.has(position));
+        // A refusal of the whole check is about the reader, and says nothing about any author.
+        if (answer?.authors)
+          for (const [position, { author }] of entries.entries())
+            if (!positions.has(position)) refused.add(refusalKey(author));
         const showTask =
           admitted.some((entry) => entry.events.some((event) => event.task !== undefined)) && (await askTasks(check));
         for (const { author, events } of admitted)

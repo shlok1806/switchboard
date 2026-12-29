@@ -185,6 +185,8 @@ No query session, token or authority response is persisted in Channel storage. E
 
 Read at most 1,000 candidates per window and 10,000 candidates across the entire query, including joined constituents, local replies and visible lookahead. Enforce separate bounded retained-output caps.
 
+A candidate is a row that the source returns. The source may leave out rows that stored facts alone hide from every reader, rows that do not match the request's own selector, and rows whose author the Organization already refused in the same query. It never admits a row: projection and the release checks decide about every candidate. The limits, and what a limit failure reveals, are unchanged. They do not bound the rows that SQLite reads to find the candidates.
+
 Projection precedes visible ordering/counts/caps. Deduplicate admitted merged Events before output; stable ordering uses admitted Event time/identity, never holder response order.
 
 Continue across sparse, short and empty windows when `exhausted` is false. Reject non-progressing internal positions. Return short/empty success only after exhaustion or the requested visible cap. If the cap is reached without enough evidence to complete the requested answer, deny the whole read with 503; never return a partial “end of history.”

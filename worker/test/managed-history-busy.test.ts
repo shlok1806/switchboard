@@ -1,13 +1,15 @@
 // The history page of a busy linked Channel (OD-23): what a page asks the Organization about running
-// agents, whose wakes, presence Events and Updates without a stamp show only while their run is active.
+// agents, whose wakes, presence Events and Updates without a stamp show only while their run is active,
+// and which rows it reads.
 // A real Organization, directory and Channel, unless a test says that it uses a stub.
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { AgentId } from "../../shared/src/index";
+import type { AgentId, ChannelEvent } from "../../shared/src/index";
+import { HISTORY_INDEXES, type HistoryIndex } from "../src/channel";
 import type { QueryPlan } from "../src/managed-query";
 import { runManagedQuery } from "../src/managed-query";
 import { createManagedQuery } from "../src/managed-query-registry";
-import { ManagedUpdateSources } from "../src/managed-update-sources";
+import { ManagedUpdateSources, managedUpdateReads } from "../src/managed-update-sources";
 import { type ChannelAuthorization, canonical, MAX_UPDATE_AUTHORS, type RunEvents } from "../src/organization";
 import { M1_ORIGIN, nativeIdentity } from "./m1-helpers";
 import { bareChannel } from "./managed-helpers";
@@ -693,6 +695,559 @@ describe("the Organization's answer about running agents", () => {
       ["historical_enrollment_required", one.agent, 1],
       ["target_enrollment_required", two.agent, 1],
     ]);
+  });
+});
+
+// Which rows the Channel's SQL returns. Each kind of hidden row comes in more than the 10,000 that one read
+// may return, or read, before it gives up with a 503.
+
+const MANY = 10_500;
+interface Kind {
+  type?: string;
+  /** Who the Event names. Without either, the Channel itself. */
+  agent?: AgentId | undefined;
+  person?: string;
+  task?: number;
+  to?: AgentId[];
+  /** Milliseconds from now, or the stored text itself. */
+  at?: number | string;
+  stamp?: { workspace?: string; kind?: string; author: string };
+  count?: number;
+}
+/** Stores `count` equal Events, `name` or `name-0` and so on, with the columns that `insert` always writes. */
+const put = (f: Fixture, name: string, { type = "update", agent, person, task, to, at = 0, stamp, count = 1 }: Kind) =>
+  insideFrames(f, (_object, { storage: { sql } }) => {
+    const actor = agent ? { kind: "agent", agentId: agent } : person ? { kind: "person", person } : { kind: "relay" };
+    const before = sql.exec<{ seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM events").one().seq;
+    sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?)
+       INSERT INTO events (id,at,type,actor,task,payload,actor_kind,actor_id)
+       SELECT ${count === 1 ? "?" : "? || '-' || i"},?,?,?,?,?,?,? FROM n`,
+      count,
+      name,
+      typeof at === "string" ? at : new Date(Date.now() + at).toISOString(),
+      type,
+      JSON.stringify(actor),
+      task ?? null,
+      JSON.stringify({ text: "words", presence: "live", ...(to ? { to } : {}) }),
+      actor.kind,
+      agent ?? person ?? null,
+    );
+    if (!stamp) return;
+    new ManagedUpdateSources(sql);
+    sql.exec(
+      "INSERT INTO managed_update_sources SELECT id,?,?,? FROM events WHERE seq > ?",
+      stamp.workspace ?? f.workspaceId,
+      stamp.kind ?? "execution",
+      stamp.author,
+      before,
+    );
+  });
+const by = (run: Run | undefined): { agent: AgentId; executionId: string } => {
+  if (!run) throw new Error("no run");
+  return run;
+};
+const ofAgent = (agent: string) => `source=stored&agent=${encodeURIComponent(agent)}`;
+/** Marks history indexes as never to be built, or as still to be, and drops them: only then is that so. */
+const without = (
+  f: Fixture,
+  { tooLarge = [], pending = [] }: { tooLarge?: HistoryIndex[]; pending?: HistoryIndex[] },
+) =>
+  insideFrames(f, (object, { storage: { sql } }) => {
+    const gone = [...tooLarge, ...pending];
+    for (const name of gone) sql.exec(`DROP INDEX ${name}`);
+    const built = new Set(HISTORY_INDEXES.map(({ name }) => name).filter((name) => !gone.includes(name)));
+    Object.assign(object, { historyIndexes: { built, tooLarge: new Set(tooLarge) } });
+  });
+/** What the Channel's SQL runs and reads while `work` lasts. */
+async function metered(f: Fixture, work: () => Promise<unknown>) {
+  const ran: { statement: string; cursor: { rowsRead: number } }[] = [];
+  type Sql = { exec: (statement: string, ...args: unknown[]) => { rowsRead: number } };
+  const swap = (exec: (original: Sql["exec"]) => Sql["exec"]) =>
+    insideFrames(f, (_object, state) => {
+      const sql = state.storage.sql as unknown as Sql;
+      const original = sql.exec;
+      sql.exec = exec(original.bind(sql));
+      return original;
+    });
+  const original = await swap((exec) => (statement, ...args) => {
+    const cursor = exec(statement, ...args);
+    ran.push({ statement, cursor });
+    return cursor;
+  });
+  await work();
+  await swap(() => original);
+  return {
+    statements: ran.map(({ statement }) => statement),
+    rowsRead: ran.reduce((sum, { cursor }) => sum + cursor.rowsRead, 0),
+  };
+}
+const readsEvents = (statement: string) => /\bevents\b/.test(statement);
+
+describe("a page of a Channel with more Events than one read may return", () => {
+  it("B12 answers past 10,500 `tool.call` Events by a running agent", async () => {
+    const f = await channel();
+    const { agent } = by((await running(f, [{}]))[0]);
+    await put(f, "old update", { agent, task: 7 });
+    await put(f, "old wake", { agent, task: 7, type: "wake" });
+    await put(f, "call", { agent, task: 7, type: "tool.call", count: MANY });
+    await put(f, "new update", { agent, task: 7 });
+    await put(f, "new wake", { agent, task: 7, type: "wake" });
+    const all = ["old update", "old wake", "new update", "new wake"];
+    for (const [query, expected] of [
+      ["source=stored&tail=1000", all],
+      ["after=0", all],
+      [ofAgent(agent), all],
+      ["source=stored&task=7", all],
+      ["type=wake", ["old wake", "new wake"]],
+    ] as const)
+      expect(ids(await page(f, f.token, query)), query).toEqual(expected);
+  });
+
+  it.each([
+    ["agent=", ofAgent(named("asked")), ["update", "wake"]],
+    ["task=", "source=stored&task=7", ["update"]],
+    ["type=wake", "type=wake", ["wake"]],
+  ])(
+    "B13 answers `%s` past 10,500 readable Updates by another running agent about another Task",
+    async (_filter, query, names) => {
+      const f = await channel();
+      const [asked, other] = (await running(f, [{ agent: named("asked") }, {}])).map(by);
+      await put(f, "old update", { agent: asked?.agent, task: 7 });
+      await put(f, "old wake", { agent: asked?.agent, type: "wake" });
+      await put(f, "other", { agent: other?.agent, task: 8, count: MANY });
+      await put(f, "new update", { agent: asked?.agent, task: 7 });
+      await put(f, "new wake", { agent: asked?.agent, type: "wake" });
+      const expected = ["old", "new"].flatMap((age) => names.map((name) => `${age} ${name}`));
+      expect(ids(await page(f, f.token, query))).toEqual(expected);
+      expect((await page(f, f.token, "source=stored&tail=1000")).events).toHaveLength(1000);
+    },
+  );
+
+  const ended = named("ended");
+  it.each<[string, (f: Fixture, run: Run) => Kind]>([
+    ["old Updates by Persons", () => ({ person: "alice" })],
+    ["wakes of ended agents", () => ({ agent: ended, type: "wake" })],
+    ["old Updates of ended agents", () => ({ agent: ended })],
+    ["Directives by a running agent", (_f, { agent }) => ({ agent, type: "directive" })],
+    [
+      "Updates stamped in another Workspace",
+      (f, { agent, executionId }) => ({
+        agent,
+        stamp: { author: executionId, workspace: `${f.organizationId}:${crypto.randomUUID()}` },
+      }),
+    ],
+  ])("B14 answers past 10,500 hidden rows: %s", async (_kind, hidden) => {
+    const f = await channel();
+    const [over, run] = await running(f, [{ agent: ended, execution: { status: "ended" } }, {}]);
+    await associate(f, over ? [over] : [], 0);
+    const { agent, executionId } = by(run);
+    await put(f, "old update", { agent, stamp: { author: executionId } });
+    await put(f, "old wake", { agent, type: "wake" });
+    await put(f, "hidden", { ...hidden(f, { agent, executionId, expiresAt: 0 }), count: MANY });
+    await put(f, "new update", { agent, stamp: { author: executionId } });
+    const all = ["old update", "old wake", "new update"];
+    for (const query of ["source=stored&tail=1000", "after=0", ofAgent(agent)])
+      expect(ids(await page(f, f.token, query)), query).toEqual(all);
+    expect(ids(await page(f, f.token, ofAgent(ended)))).toEqual([]);
+  });
+
+  it("B15 answers past 10,500 stamped Updates of an agent revoked for good", async () => {
+    const f = await channel();
+    const [revoked, run] = (await runs(f, [{ principal: { status: "revoked" } }, {}])).map(by);
+    const readable = { agent: run?.agent, stamp: { author: run?.executionId ?? "" } };
+    await put(f, "old", readable);
+    await put(f, "revoked", { agent: revoked?.agent, stamp: { author: revoked?.executionId ?? "" }, count: MANY });
+    await put(f, "new", readable);
+    const asked: number[] = [];
+    await intercept(f, ({ authors }) => void (authors && !authors.all && asked.push(authors.list.length)));
+    expect(ids(await page(f, f.token, "source=stored&tail=1000"))).toEqual(["old", "new"]);
+    // It is refused with the first window, and its Updates are not read again.
+    expect(asked).toEqual([2, 1]);
+    expect(ids(await page(f, f.token, "after=0"))).toEqual(["old", "new"]);
+    expect(ids(await page(f, f.token, ofAgent(revoked?.agent ?? "")))).toEqual([]);
+  });
+
+  it.each([
+    ["alone", false],
+    ["beside another running agent", true],
+  ])(
+    "B16 answers past 10,500 unstamped wakes of an agent revoked for good whose run is still active on the Channel: %s",
+    async (_how, beside) => {
+      const f = await channel();
+      const [revoked, other] = (await running(f, [{ principal: { status: "revoked" } }, ...(beside ? [{}] : [])])).map(
+        by,
+      );
+      const [author] = (await runs(f, [{ agent: named("author") }])).map(by);
+      const readable = other
+        ? { agent: other.agent, type: "wake" }
+        : { agent: author?.agent, stamp: { author: author?.executionId ?? "" } };
+      await put(f, "old", readable);
+      await put(f, "revoked", { agent: revoked?.agent, type: "wake", count: MANY });
+      await put(f, "new", readable);
+      const asked: (string | undefined)[] = [];
+      await intercept(f, ({ runs: list, resource: { operation } }) => void (list && asked.push(operation)));
+      expect(ids(await page(f, f.token, "source=stored&tail=1000"))).toEqual(["old", "new"]);
+      expect(asked[0]).toBe(beside ? "history.runs" : "history.author");
+      expect(ids(await page(f, f.token, "after=0"))).toEqual(["old", "new"]);
+      expect(ids(await page(f, f.token, "type=wake"))).toEqual(beside ? ["old", "new"] : []);
+    },
+  );
+
+  it("B17 keeps another agent's Updates on a later window after a wrong stamp was refused", async () => {
+    const f = await channel();
+    const [one, two] = (await running(f, [{}, {}])).map(by);
+    if (!one || !two) throw new Error("no runs");
+    await put(f, "its own", { agent: one.agent, stamp: { author: one.executionId }, count: 2 });
+    await put(f, "presence", { agent: two.agent, type: "presence", count: 999 });
+    // The other's Update, with the run of the first for its author.
+    await put(f, "wrong", { agent: two.agent, stamp: { author: one.executionId } });
+    const result = await page(f, f.token, "source=stored&tail=1000");
+    expect(result.events).toHaveLength(1000);
+    expect(ids(result).slice(0, 2)).toEqual(["its own-1", "presence-0"]);
+    expect(result.more).toBe(true);
+  });
+});
+
+describe("which rows a page shows, whatever else is stored", () => {
+  it("counts as refused the authors that an answer leaves out, and none when there is no answer", async () => {
+    const f = await channel();
+    await put(f, "one", { agent: named("one"), stamp: { author: "run of one" } });
+    await put(f, "two", { agent: named("two"), stamp: { author: "run of two" } });
+    await put(f, "a Person's", { person: "alice", stamp: { author: "somebody", kind: "person" } });
+    const refusedAfter = (authors?: number[]) =>
+      insideFrames(f, async (_object, { storage: { sql } }) => {
+        const updates = managedUpdateReads({
+          sql,
+          input: question(f, []),
+          event: (row) => row as ChannelEvent,
+          wanted: () => true,
+          tasks: "show",
+        });
+        const rows = sql
+          .exec<{ id: string; type: string; actor: string }>("SELECT id,type,actor FROM events ORDER BY seq")
+          .toArray()
+          .map((row) => ({ key: row.id, value: { ...row, actor: JSON.parse(row.actor), payload: { text: "words" } } }));
+        await updates.shared.admit(rows, async () => (authors ? { actor: f.actor, deadline: 0, authors } : null));
+        return updates.refused();
+      });
+    expect(await refusedAfter()).toEqual([]);
+    expect(await refusedAfter([0, 1, 2])).toEqual([]);
+    // As the SQL writes them: json_array(kind, author, agent).
+    expect(await refusedAfter([0])).toEqual([
+      `["execution","run of two","${named("two")}"]`,
+      '["person","somebody",null]',
+    ]);
+  });
+
+  it("B18 gives the same bytes with and without hidden rows of every kind", async () => {
+    const f = await channel();
+    const made = await running(f, [
+      { agent: named("one") },
+      { agent: named("over"), execution: { status: "ended" } },
+      { agent: named("refused"), expiresAt: Date.now() - 1000 },
+      { agent: named("revoked"), principal: { status: "revoked" } },
+    ]);
+    const [one, over, refused, revoked] = made.map(by);
+    if (!one || !over || !refused || !revoked) throw new Error("no runs");
+    await associate(f, made.slice(1, 2), 0);
+    const own = { agent: one.agent, task: 7 };
+    const everyType = ["update", "wake", "presence", "tool.call", "directive"];
+    const hidden: Kind[] = [
+      ...everyType.flatMap((type) =>
+        [{ person: "alice" }, { agent: over.agent }, { agent: refused.agent }, {}].map((who) => ({ ...who, type })),
+      ),
+      { ...own, type: "tool.call" },
+      { ...own, type: "verdict" },
+      { ...own, type: "directive" },
+      { ...own, to: [over.agent] },
+      ...["update", "wake", "presence"].flatMap((type) =>
+        [-2 * RUNNING_FOR, 3_600_000, "not a date"].map((at) => ({ ...own, type, at })),
+      ),
+      { ...own, stamp: { author: one.executionId, workspace: `${f.organizationId}:${crypto.randomUUID()}` } },
+      { ...own, stamp: { author: over.executionId } },
+      { ...own, stamp: { author: f.actor.personId, kind: "person" } },
+      { ...own, stamp: { author: one.executionId, kind: "agent" } },
+      { agent: revoked.agent, stamp: { author: revoked.executionId } },
+      { person: "alice", stamp: { author: one.executionId } },
+      { person: "carol", stamp: { author: "somebody", kind: "person" } },
+      { stamp: { author: f.actor.personId, kind: "person" } },
+    ].map((kind) => ({ task: 7, ...kind }));
+    const visible: [string, Kind][] = [
+      ["update", own],
+      ["wake", { ...own, type: "wake" }],
+      ["presence", { ...own, type: "presence" }],
+      ["stamped", { ...own, stamp: { author: one.executionId } }],
+      ["of an ended run", { agent: over.agent, task: 7, stamp: { author: over.executionId } }],
+      ["a Person's", { person: "alice", task: 7, stamp: { author: f.actor.personId, kind: "person" } }],
+      ["another Task's", { agent: one.agent, task: 8 }],
+      // Only an Update's stamp counts.
+      ["a stamped wake", { agent: one.agent, type: "wake", stamp: { author: "somebody", workspace: "another" } }],
+      ["the last wake", { agent: one.agent, type: "wake" }],
+    ];
+    let count = 0;
+    for (const [name, kind] of visible) {
+      for (const other of hidden) await put(f, `hidden ${count++}`, other);
+      await put(f, name, kind);
+    }
+    const all = visible.map(([name]) => name);
+    const ofOne = all.filter((name) => !["of an ended run", "a Person's"].includes(name));
+    const queries: [string, string[]][] = [
+      ["source=stored&tail=1000", all],
+      ["source=stored&tail=3", all.slice(-3)],
+      ["source=stored&after=0&limit=3", all.slice(0, 3)],
+      ["source=merged&tail=1000", all],
+      ["after=0", all],
+      ["after=0&limit=3", all.slice(0, 3)],
+      [ofAgent(one.agent), ofOne],
+      [ofAgent(over.agent), ["of an ended run"]],
+      [ofAgent(refused.agent), []],
+      [`${ofAgent(one.agent)}&task=8`, ["another Task's"]],
+      ["source=stored&task=7", all.slice(0, 6)],
+      ["type=wake", ["wake", "a stamped wake", "the last wake"]],
+    ];
+    const read = async () => {
+      const bodies: string[] = [];
+      for (const token of [f.token, f.credential])
+        for (const [query] of queries) {
+          const response = await get(f, token, query);
+          expect(response.status, query).toBe(200);
+          bodies.push(await response.text());
+        }
+      return bodies;
+    };
+    const busy = await read();
+    for (const [index, [query, expected]] of [...queries, ...queries].entries())
+      expect(ids(JSON.parse(busy[index] ?? "")), query).toEqual(expected);
+    await insideFrames(f, (_object, { storage: { sql } }) => {
+      expect(sql.exec("DELETE FROM events WHERE id LIKE 'hidden %'").rowsWritten).toBe(count);
+    });
+    expect(await read()).toEqual(busy);
+  });
+
+  /** Every page in turn, in the order of the read. */
+  async function pages(f: Fixture, query: string): Promise<string[][]> {
+    const read: string[][] = [];
+    let cursor: unknown = null;
+    for (let more = true; more; ) {
+      const result: Page = await page(
+        f,
+        f.token,
+        query.startsWith("after=")
+          ? query.replace("after=0", `after=${cursor ?? 0}`)
+          : `${query}${cursor ? `&cursor=${cursor}` : ""}`,
+      );
+      if (result.events.length > 0) read.push(ids(result));
+      cursor = result.cursor;
+      more = result.more ?? result.events.length > 0;
+    }
+    return read;
+  }
+  it.each([
+    [3, 14],
+    // Then one page takes several windows, and each scan alone would fill the first.
+    [1000, 2400],
+  ])(
+    "B19 returns every row once and in order when Updates, wakes and presence alternate, in pages of %i",
+    async (limit, count) => {
+      const f = await channel();
+      const { agent } = by((await running(f, [{}]))[0]);
+      await insideFrames(f, (_object, { storage: { sql } }) => {
+        // Every fourth is from before the run: the SQL returns it, and nobody sees it.
+        sql.exec(
+          `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?)
+           INSERT INTO events (id,at,type,actor,payload,actor_kind,actor_id)
+           SELECT 'row-' || i, iif(i % 4 = 3, ?, ?), CASE i % 3 WHEN 0 THEN 'update' WHEN 1 THEN 'wake' ELSE 'presence' END,
+             ?, '{"text":"words","presence":"live"}', 'agent', ? FROM n`,
+          count,
+          new Date(Date.now() - 2 * RUNNING_FOR).toISOString(),
+          new Date().toISOString(),
+          JSON.stringify({ kind: "agent", agentId: agent }),
+          agent,
+        );
+      });
+      const visible = Array.from({ length: count }, (_, index) => index)
+        .filter((index) => index % 4 !== 3)
+        .map((index) => `row-${index}`);
+      for (const query of [
+        `after=0&limit=${limit}`,
+        `source=stored&after=0&limit=${limit}`,
+        `source=stored&limit=${limit}`,
+      ]) {
+        const read = await pages(f, query);
+        expect(
+          read.slice(0, -1).every((rows) => rows.length === limit),
+          query,
+        ).toBe(true);
+        expect((query.includes("after") ? read : read.reverse()).flat(), query).toEqual(visible);
+      }
+    },
+  );
+
+  it("shows an Update whose stamp is the first one here, stored while the page is read", async () => {
+    const f = await channel();
+    const [run] = await running(f, [{}]);
+    if (!run) throw new Error("no run");
+    // The first window holds one row too few for the page.
+    await store(f, [{ id: "before its run", agent: run.agent, at: -2 * RUNNING_FOR }]);
+    await fill(f, [run], 999);
+    let stored = false;
+    await intercept(f, (input, { storage: { sql } }) => {
+      if (!input.runs || stored) return;
+      stored = true;
+      const insert = (id: string, type: string, kind: string, name: string, actor: unknown) =>
+        sql.exec(
+          "INSERT INTO events (id,at,type,actor,payload,actor_kind,actor_id) VALUES(?,?,?,?,?,?,?)",
+          id,
+          new Date().toISOString(),
+          type,
+          JSON.stringify(actor),
+          JSON.stringify({ text: "words" }),
+          kind,
+          name,
+        );
+      insert("first", "update", "person", "alice", { kind: "person", person: "alice" });
+      new ManagedUpdateSources(sql).record("first", f.workspaceId, f.actor);
+      insert("later", "wake", "agent", run.agent, { kind: "agent", agentId: run.agent });
+    });
+    // Without it, the page would end with the later wake, and a reader who goes on from there never sees it.
+    const result = await page(f, f.token, "after=0&limit=1000");
+    expect(result.events).toHaveLength(1000);
+    expect(ids(result).at(-1)).toBe("first");
+    expect(ids(await page(f, f.token, `after=${result.cursor}`))).toEqual(["later"]);
+  });
+
+  it("answers without the tables of stamps and of runs, and creates neither", async () => {
+    const f = await channel();
+    const [run] = (await running(f, [{}])).map(by);
+    const tables = ["managed_update_sources", "m1_agent_executions"];
+    await put(f, "wake", { agent: run?.agent, type: "wake" });
+    await put(f, "stamped", { agent: run?.agent, stamp: { author: run?.executionId ?? "" } });
+    const drop = (name = "") => insideFrames(f, (_object, state) => void state.storage.sql.exec(`DROP TABLE ${name}`));
+    expect(ids(await page(f))).toEqual(["wake", "stamped"]);
+    await drop(tables[1]);
+    expect(ids(await page(f))).toEqual(["stamped"]);
+    await drop(tables[0]);
+    for (const query of ["source=stored&tail=100", "after=0", "type=wake", ofAgent(run?.agent ?? "")])
+      expect(ids(await page(f, f.token, query)), query).toEqual([]);
+    const left = await insideFrames(f, (_object, state) =>
+      state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN (?,?)", ...tables).toArray(),
+    );
+    expect(left).toEqual([]);
+  });
+});
+
+describe("what a busy page reads", () => {
+  it("B20 reads fewer than 1,000 rows without a filter, past 10,500 Events of other types", async () => {
+    const f = await channel();
+    const [over, run] = (await running(f, [{ agent: named("over"), execution: { status: "ended" } }, {}])).map(by);
+    await insideFrames(
+      f,
+      (_object, state) =>
+        void state.storage.sql.exec("UPDATE m1_agent_executions SET active=0 WHERE agent=?", over?.agent),
+    );
+    await put(f, "old", { agent: run?.agent, type: "wake" });
+    await put(f, "a Person's", { person: "alice", type: "tool.call", count: MANY / 2 });
+    await put(f, "of an ended agent", { agent: over?.agent, type: "tool.call", count: MANY / 2 });
+    await put(f, "new", { agent: run?.agent, stamp: { author: run?.executionId ?? "" } });
+    for (const query of ["source=stored&tail=1000", "after=0"]) {
+      const { rowsRead } = await metered(f, async () =>
+        expect(ids(await page(f, f.token, query)), query).toEqual(["old", "new"]),
+      );
+      expect(rowsRead, query).toBeGreaterThan(0);
+      expect(rowsRead, query).toBeLessThan(1000);
+    }
+  });
+
+  it("B20 reads fewer than 1,000 rows for `type=wake`, past 10,500 `tool.call` Events by a running agent", async () => {
+    const f = await channel();
+    const { agent } = by((await running(f, [{}]))[0]);
+    await put(f, "old", { agent, type: "wake" });
+    await put(f, "call", { agent, type: "tool.call", count: MANY });
+    await put(f, "new", { agent, type: "wake" });
+    const { rowsRead } = await metered(f, async () =>
+      expect(ids(await page(f, f.token, "type=wake"))).toEqual(["old", "new"]),
+    );
+    expect(rowsRead).toBeGreaterThan(0);
+    expect(rowsRead).toBeLessThan(1000);
+  });
+
+  it.each<[string, Parameters<typeof without>[1]]>([
+    ["one is pending", { pending: ["events_said"] }],
+    ["one is pending and another is too large", { pending: ["events_said"], tooLarge: ["events_by_agent"] }],
+  ])("B21 uses today's scan while an index is pending: %s", async (_what, state) => {
+    const f = await channel();
+    const { agent, executionId } = by((await running(f, [{}]))[0]);
+    await put(f, "wake", { agent, type: "wake" });
+    await put(f, "hidden", { person: "alice" });
+    await put(f, "update", { agent, stamp: { author: executionId } });
+    const query = "source=stored&tail=1000";
+    const before = await page(f, f.token, query);
+    expect(ids(before)).toEqual(["wake", "update"]);
+    await without(f, state);
+    const { statements } = await metered(f, async () => expect(await page(f, f.token, query)).toEqual(before));
+    const today = "SELECT * FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ?";
+    expect(statements.filter(readsEvents)).toEqual([today, today]);
+    expect(statements.filter((statement) => statement.includes("sqlite_master"))).toEqual([]);
+    await put(f, "call", { person: "alice", type: "tool.call", count: MANY });
+    const response = await get(f, f.token, query);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, reason: "managed_read_unavailable" });
+    // A request that does not need the missing one has the page.
+    expect(ids(await page(f, f.token, "type=wake"))).toEqual(["wake"]);
+  });
+
+  const asked = named("asked");
+  const whole = ["old update", "old wake", "new update", "new wake"];
+  it.each<[HistoryIndex, [string, string[]][]]>([
+    [
+      "events_by_agent",
+      [
+        ["source=stored&tail=1000", whole],
+        ["after=0", whole],
+        [ofAgent(asked), whole],
+      ],
+    ],
+    ["events_said", [["source=stored&tail=1000", whole]]],
+    ["events_by_task", [["source=stored&task=7", whole]]],
+    ["events_wakes", [["type=wake", ["old wake", "new wake"]]]],
+  ])("B22 answers past 10,500 hidden rows when %s is too large", async (index, queries) => {
+    const f = await channel();
+    const { agent, executionId } = by((await running(f, [{ agent: asked }]))[0]);
+    const own = { agent, task: 7 };
+    await put(f, "old update", { ...own, stamp: { author: executionId } });
+    await put(f, "old wake", { ...own, type: "wake" });
+    await put(f, "call", { ...own, type: "tool.call", count: MANY });
+    await put(f, "new update", own);
+    await put(f, "new wake", { ...own, type: "wake" });
+    await without(f, { tooLarge: [index] });
+    for (const [query, expected] of queries) expect(ids(await page(f, f.token, query)), query).toEqual(expected);
+  });
+
+  it("B23 answers an outsider alike on a quiet and on a busy Channel, and reads no Event", async () => {
+    const f = await channel();
+    const { agent } = by((await running(f, [{}]))[0]);
+    const outsider = await nativeIdentity("5550002", "mallory");
+    const queries = ["source=stored&tail=1000", "after=0", ofAgent(agent), "source=stored&task=7", "type=wake"];
+    const read = async () => {
+      const answers: unknown[] = [];
+      const { statements } = await metered(f, async () => {
+        for (const query of queries) {
+          const response = await get(f, outsider.token, query);
+          answers.push([response.status, [...response.headers], await response.json()]);
+        }
+      });
+      expect(statements.filter(readsEvents)).toEqual([]);
+      return answers;
+    };
+    const quiet = await read();
+    for (const answer of quiet) expect(answer).toEqual([404, expect.anything(), DENIED]);
+    await put(f, "call", { agent, task: 7, type: "tool.call", count: MANY });
+    await put(f, "update", { agent, task: 7 });
+    expect(await read()).toEqual(quiet);
+    // The same recorder sees the read of somebody who is admitted.
+    const { statements } = await metered(f, () => page(f, f.token, "after=0"));
+    expect(statements.some(readsEvents)).toBe(true);
   });
 });
 

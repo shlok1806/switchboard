@@ -221,13 +221,14 @@ describe("B1q3a selectors with real Organization/decide", () => {
       });
       await runInDurableObject(f.channel, async (object, state) => {
         state.storage.sql.exec(
-          "INSERT INTO events (id,at,type,actor,task,payload) VALUES(?,?,?,?,?,?)",
+          "INSERT INTO events (id,at,type,actor,task,payload,actor_kind,actor_id) VALUES(?,?,?,?,?,?,'agent',?)",
           "selector-visible",
           new Date().toISOString(),
           "update",
           JSON.stringify({ kind: "agent", agentId: f.targetId }),
           1,
           JSON.stringify({ text: "selector-shared" }),
+          f.targetId,
         );
         // Channel sequences are timestamp-based, unlike the small stub sequences.
         const visibleSeq = state.storage.sql
