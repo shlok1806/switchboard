@@ -3312,3 +3312,21 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 **B18 was split after the first gate.** There both of its cases reached the limit of 5,000 ms for one test, on a slow Mac; no result was wrong. Most of its time went into 48 page requests. Now it has eight cases: for each amount of hidden rows, one for each reader (the Person, the agent) and each half of the requests (without a filter; with `agent=`, `task=` or `type=wake`). Each stores all the rows, and together they make the same requests and comparisons as before (`e-requests.log`). The limit is unchanged and now holds for each case. The rows are also stored in one call into the Channel.
 
 **Mutations** (same `mutants.log`, logs `c-mutant-*.log`). The plan's 35 to 54, z1, and half B's 18 to 34, 21b, 33b and y1 to y5 again. Conditions stand in two places now, so 20 to 28, 21b, y2, y4 and y5 were broken once in the walk only and once in the search only. All are caught by the tests the plan names, 50 only after B27 was strengthened. After the split of B18, y2 was repeated in both parts, and four breaks that only requests with a filter or only those without one can notice (s1 to s4) were added. B18 catches all six (`e-mutant-*.log`).
+
+### The history page on busy Channels: review, gate and close
+
+**Commits.** Half A M1-P3-108 (`d16211b`), half B M1-P3-110 (`f899ebb`), half C M1-P3-113 (`5445ba5`), the split of B18 M1-P3-116 (`39fde19`); plans and records between them. Reviewed as `4ec78e6..2a6a22a`.
+
+**Independent review, one pass: GO.** No permission bypass, no leak, no weakened test. One low finding, L1, confirmed and not fixed here: **one admitted reader can cause large table scans on purpose.** Whoever may read the history can repeat a page that the nearest 10,000 Events cannot fill. If `events_by_agent` is too large, each request passes the whole table in one query: about 1,001,000 rows and 150 ms for 1,000,000 Events. A few of them use up the free plan's 5 million rows a day, and the Channel answers nothing else meanwhile. Before the slice such a read stopped with a 503 after about 40,000 rows. It shows no data, and nonmembers cannot cause it. The reviewer's fix, before any deployment: a limit on such searches for each reader, or a cap on the rows of one search with an honest 503. It is in `m1/STATUS.md`, open decision 2.
+
+**Gate.** `GATE PASSED` on `2a6a22a` (`~/code/m1-logs/b4a-4a-3a/gate-1230-022216-2a6a22a-91924`): worker 2819 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 265, 253 screenshots; lint, typecheck, build and hook tests exit 0. **D5:** 137 frozen files, 0 differ. A first gate on `0caa0a3` failed: both cases of B18 reached the 5 s limit on a slow Mac (half C, "B18 was split").
+
+**Mutations.** 91 different ones over the three halves: 90 fail a named test, one (`7-one-rule`) changes nothing that can be observed.
+
+**What still fails or costs, on a busy linked Channel**
+- A policy change, or an agent's run that ends, during a load is still a 404. The Dashboard does not try again by itself until step 3B.
+- While an index waits for its daily budget, reads work as before the slice, with the 503 behind many hidden rows.
+- A page that the nearest 10,000 Events cannot fill reads about 50,000 to 65,000 rows with 50,000 calls by running agents, and the whole table when an index is too large.
+- A 503 remains possible when more than about 9,000 rows are returned by the SQL and then dropped, for example many rows from earlier runs of resumed agents.
+- The audit log shows lower counts of refusals: one check adds one for each distinct reason, whatever the number of Events or agents, and a hidden author is asked about once in a read (halves A and B).
+- Production times were not measured.

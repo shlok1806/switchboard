@@ -1,6 +1,6 @@
 # M1 status (read this first)
 
-Last updated 2026-12-29. One page: where M1 stands, what comes next and what is undecided. Details
+Last updated 2026-12-30. One page: where M1 stands, what comes next and what is undecided. Details
 live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your slice.
 
 ## Branches
@@ -8,7 +8,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
 | `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through the GitHub comment slice, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through the history page fix (B4a-4a part 3, step 3A), plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 **`bulletin` stays separate from `main`** until it is publishable after rigorous testing (owner decision).
 Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
@@ -24,21 +24,24 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - B4a-4a part 2 done (M1-P3-96/97): the send fence, acks and refusals to the sender only, inbound `proxy` digests and their memory limit. Notes: "B4a-4a part 2".
   - Update visibility done (M1-P3-100/101): Updates by Persons and by ended agents are readable on linked Channels, by verified writer. Notes: "Update visibility".
   - GitHub comment done (M1-P3-105): on linked Channels the Issue's status comment holds no Update text. Notes: "GitHub status comment without Update text".
-  - B4a-4a part 3 to B4a-6: not started (below).
+  - B4a-4a part 3, step 3A done (M1-P3-108/110/113/116): the history page answers on busy linked Channels. Notes: "The history page on busy Channels".
+  - B4a-4a part 3, step 3B, to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: B4a-4a part 3, in two steps
-- **First the history page's 404 and 503 on busy Channels** (OD-23). Plan, approved: `m1/p3/B4A4A_3A_PLAN.md`.
-- **Then live Events, backlog and the Dashboard with names** (OD-18, OD-26, OD-27). Plan, in review: `m1/p3/B4A4A_3B_PLAN.md`.
-  Both come from `m1/p3/B4A4A_PLAN.md`, approved with owner decisions A to F.
+## Next slice: B4a-4a part 3, step 3B, live Updates
+- **Live Events, backlog and the Dashboard with names** (OD-18, OD-26, OD-27, OD-29, OD-33, OD-37). Plan, approved: `m1/p3/B4A4A_3B_PLAN.md`,
+  from part 3 of `m1/p3/B4A4A_PLAN.md`. Five builds, each with its own gate and review: the Organization's check, the live
+  connection, Tasks, the Dashboard's data, the link and the demo on Pranay's Mac.
+- **Then slice 4b, the Claims of agents that end normally** (OD-30, OD-34 to OD-36, OD-38). Plan, approved: `m1/p3/ENDED_CLAIMS_PLAN.md`.
 - **Then part 4,** CLI streaming. It may be planned, not built, without a new word from Pranay (OD-22).
 - Every W01–W09 frame but `hook` and `proxy` stays closed until its slice below. The sender is the socket's verified
   subject (`managedSubject`), never a name in the frame.
 - Owner decisions from B4a-2 that still hold (`m1/p3/B4A2_PLAN.md`): no credentials in the URL, no caller-asserted Person, and no merge into bulletin or deploy until all of P3 is complete and Pranay approves.
 - The slices after that (B4a-4 was split in three, owner decision D2; decision F adds B4a-4d):
   - **B4a-4a part 4** is the CLI stream, with hook batching. The managed CLI opens no stream today: `follow()`
-    refuses. It must send an `Authorization` header, never `?token=`.
+    refuses. It must send an `Authorization` header, never `?token=`. It cannot be closed before the wrong 404 at each
+    heartbeat of an agent without `agent.view` is fixed (OD-39).
   - **Ended agents' memory notes** stay readable, under the same rules as Updates (OD-15).
   - **Logins on Tasks:** the stricter rule for names applies to claimed Tasks too (OD-26).
   - **B4a-4b:** Relay, Directives and interrupts: W12, W13, the R22 Directive provenance, inbound W02, W03, W04.
@@ -53,7 +56,9 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 
 ## Open decisions (Pranay)
 1. **P3 → bulletin merge** (P3_NO_MERGE). Not until all of P3 is complete and Pranay approves.
-2. **Before any deployment:** renewal cost per open stream, a per-user stream limit, and the shared alarm. One alarm runs at a time, so a job longer than about 5 seconds can let leases lapse. That fails closed (4403, then reconnect). Also check how production retries an alarm that throws, and fix the older gap where an ordinary job that throws loses itself and the due jobs after it (notes: "B4a-2 review", finding 3). Also: linking a Channel with more than 80,000 Events by agents. Its agents' index is never built, so a load of the history that the nearest 10,000 Events cannot fill reads the whole table: 101,000 rows and 51 ms for 100,000 Events, 301,000 rows and 76 ms for 300,000, on a developer's busy Mac. With the index, such a load still reads about 50,000 to 65,000 rows when 50,000 calls by running agents are stored. Loads that the nearest Events fill read 1,300 to 19,400 rows in the same measurements (notes: "The history page on busy Channels", half C). The free plan allows 5 million rows read a day.
+2. **Before any deployment:** renewal cost per open stream, a per-user stream limit, and the shared alarm. One alarm runs at a time, so a job longer than about 5 seconds can let leases lapse. That fails closed (4403, then reconnect). Also check how production retries an alarm that throws, and fix the older gap where an ordinary job that throws loses itself and the due jobs after it (notes: "B4a-2 review", finding 3).
+   - **Also a limit on large history searches.** On a linked Channel with more than 80,000 Events by agents, their index is never built, so a load of the history that the nearest 10,000 Events cannot fill reads the whole table: 101,000 rows and 51 ms for 100,000 Events, 301,000 rows and 76 ms for 300,000, on a developer's busy Mac. With the index, such a load still reads about 50,000 to 65,000 rows when 50,000 calls by running agents are stored. Loads that the nearest Events fill read 1,300 to 19,400 rows in the same measurements. The free plan allows 5 million rows read a day.
+   - **One member can cause this on purpose** by repeating such a request, and the Channel answers nothing else during each search (security review of step 3A, finding L1). To choose: a limit for each reader, or a cap on the rows of one search with an honest 503 (notes: "The history page on busy Channels: review, gate and close").
 3. **Logged-out native sessions** keep a live stream until the session's own expiry. Sessions are stateless; membership and association are still re-checked at every renewal. This is accepted for now. Server-side session revocation would close it.
 4. **Inventory PARTIAL rows** still have no `decide()`: Organization metadata and list (N01/N02, O12, D04), bootstrap and identity facts (O01, D01–D05), and `profiles` (D06). They need explicit exemptions or decisions in B4.
 5. **Closed (OD-1): the two R22 defaults** (B4a-4b) are confirmed. A delivery that comes after the sender's own
@@ -71,11 +76,10 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 12. **Closed (OD-8): proxy text on linked Channels** has a memory limit, 16 million characters, oldest forgotten first
     (built in B4a-4a part 2).
 13. **To decide in B4a-6 (OD-9):** whether a frame that an agent may not write leaves an audit row. Today it leaves none.
-14. **To ask with the next batch** (`m1/OVERSEER.md`, "Questions waiting for Pranay"): old quotes in GitHub's edit history; when to
-    fix that a linked agent's normal end leaves its Claims not Stale, so nobody can take its Tasks over; and how long a live
-    Task may lag after a mass change.
+14. **Closed (OD-29 to OD-39):** the lag of live Tasks, the Claims of agents that end normally, old quotes in GitHub's edit
+    history, the sending limits of live updates, the link to a Channel on the Workspace page, and what part 4 must fix first.
 
-OD-1 to OD-28 are Pranay's decisions of 2026-12-29, in full in `m1/DECISIONS.md`.
+OD-1 to OD-39 are Pranay's decisions of 2026-12-29, in full in `m1/DECISIONS.md`. No question is waiting.
 
 ## Rules and tools
 - `claude --agent overseer` runs the remaining slices. `m1/OVERSEER.md` is its queue and restart point.
