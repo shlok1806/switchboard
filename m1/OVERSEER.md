@@ -239,3 +239,36 @@ The planner is at work on the live part, which becomes `m1/p3/B4A4A_3B_PLAN.md`.
   agent and Task frames never cause a reload, and a refresh within about 10 s of a reconnect.
 - **To tell Pranay about OD-27:** (a) an agent's own stream does not get the list either; the CLI has to read it over HTTP, for part 4. (d)
   "refresh" means the one after a reconnect; without one, the line comes when the person loads the page again.
+
+## Gate 1 of Update visibility, and one question (2026-12-29)
+
+- **GATE FAILED on `7413e81`** (`~/code/m1-logs/update-visibility/gate-1229-182104-7413e81-83349`), only because two reasons were missing.
+  Every step passed: worker 2709 passed and 2 skipped, Dashboard 265, CLI 717, 253 screenshots, build, lint, typecheck, hooks. D5: 137
+  frozen files, 0 differ. It counts as failed gate 1 of this step.
+- I read the four changed existing test files again. `managed-projections.test.ts`: one import line now also names `safeUpdate`, for test P1,
+  which the approved plan names (`UPDATE_VISIBILITY_PLAN.md:326`; OD-13, OD-20). `managed-query-executor.test.ts` and `managed-lease-renewal.test.ts`
+  only gained lines. No assertion changed anywhere.
+- **Question 4 for Pranay, being asked: may the shared stream test helper `managed-stream-cases.ts` change?** It existed before this slice, and no
+  ruling or approved plan names it. Changed: `open()` waits until every policy push has landed, and the comment above it says so. No
+  expectation changed. Options: (a) yes; (b) no: the change is taken out, and the tests stay flaky until another way is approved.
+  Recommended: (a). **Waits for it:** gate 2, and with it the review and push of slice 3.
+- Pranay in the chat, told of the two details about OD-27 (an agent's own stream gets no list; the late Activity line needs a reconnect or a
+  page load): "answers stay the same".
+- Meanwhile: planners for the live step's third version and for slice 3b (`m1/p3/GITHUB_COMMENT_PLAN.md`).
+- **Question 4 answered: "Keep the fix" (OD-28).** Gate 2 runs once the working agents are done, with that reason and `2d926c2`.
+- Slice 3b: `m1/p3/GITHUB_COMMENT_PLAN.md`, first version, a critic is reading it. **Question 5 for Pranay, not asked yet, nothing waits for it:** old
+  quotes may stay visible in GitHub's edit history of a comment (known from GitHub's documentation, not checked). (a) accept; (b) delete the old
+  comment and post a new one at the first edit after a link, a later slice. Recommended: (a).
+
+## Slice 3b: plan approved, waits for slice 3's push
+
+- `m1/p3/GITHUB_COMMENT_PLAN.md`: critic **READY**, no blocking finding. Access: OD-24 covers everything it does; OD-25 the order. It only removes text.
+- **The critic's notes, for the builder with the plan:** (1) S5 must queue the Update while the Channel is unlinked, then link, then open the
+  gate; otherwise mutation 6 survives. In its "still pending" half `mirror()` rejects, and the test expects that. (2) Section 3.2 in the
+  notes: "one GitHub request, or two after a refused token, plus fetching tokens"; and "no new call starts; a call already admitted
+  finishes" for a link under way. (3) The notes name `cli/test/e2e.test.ts:989-993`, `:1511-1512` too. (4) The dialog sentence is at
+  `B4A4A_3B_PLAN.md:390` now.
+- **For the slice's report:** an old quote built just before a link can still arrive just after it; the "edited" time shows that something
+  happened; the summary an agent gives with `finish_task` still goes into the pull request's text, on linked Channels too.
+- The live step's plan is in its third version, not read by a critic yet. Its critic runs beside slice 3's security review.
+- Gate 2 of Update visibility runs on the commit that holds this line.

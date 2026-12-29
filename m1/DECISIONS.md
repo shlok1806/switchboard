@@ -95,3 +95,8 @@ Pranay's message in the chat of 2026-12-29 about the GitHub comment, confirmed w
   a minute. The log shows when it began, not how long it lasted." (c) "When too much is waiting, only Events make a page reload.
   With several hundred agents, an agent's state may lag some seconds." (d) "When an agent registers, its card appears at once, but
   its line in Activity comes at the next load or refresh."
+- **OD-28. The shared stream test helper `worker/test/managed-stream-cases.ts` may change as in M1-P3-101** (2026-12-29, "Keep the fix"):
+  before a test opens a connection, it waits until every policy change has arrived. No assertion changed.
+
+On the same day, told that an agent's own stream does not get the list of agents either (part 4 has to make the CLI read it), and that the
+late Activity line of OD-27 (d) needs a reconnect or a page load, Pranay wrote: "answers stay the same".
