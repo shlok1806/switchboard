@@ -1,22 +1,25 @@
 # B4a-4a part 3, the live step: live Events, backlog and the Dashboard on linked Channels
 
-Sixth version. Product code and tests read at `28bebed`. **The line numbers are still those of `4ec78e6`.** Nothing was run: no test, build or measurement. Paths are relative to `/Users/pranayskarpuram/code/switchboard-p3`.
+Seventh version. Product code and tests read at `a79f89b`, and **all line numbers belong to `a79f89b`**. Nothing was run: no test, build or measurement. Paths are relative to `/Users/pranayskarpuram/code/switchboard-p3`.
 
-**Base.** This is "Part 3" of `m1/p3/B4A4A_PLAN.md` (approved, OD-7), brought up to date for part 2, Update visibility and the first step of part 3 (`m1/p3/B4A4A_3A_PLAN.md`, called "3A"). Slice 3b, the GitHub comment without Update text (OD-24, OD-25), is built (M1-P3-105). 3A is assumed built. Its first half is M1-P3-108, in `28bebed`, and I read it there. Its second half is being built. The gate and the security review of both come after that.
+**Base.** This is "Part 3" of `m1/p3/B4A4A_PLAN.md` (approved, OD-7), brought up to date for part 2, Update visibility and the first step of part 3 (`m1/p3/B4A4A_3A_PLAN.md`, called "3A"). Slice 3b, the GitHub comment without Update text (OD-24, OD-25), is built (M1-P3-105).
 
-**References that 3A moves.** Find these by name:
-- `channel.ts`: at `28bebed`, lines before about 1575 are one higher (an import), and lines after about 1620 are two higher. The second half moves them again.
-- `organization.ts`: everything after about line 70.
-- `managed-query.ts`, `managed-history.ts`, `managed-update-sources.ts`: throughout.
+**3A has three halves:**
+- **Half A** (`d16211b`) and **half B** (`f899ebb`) are committed, not yet gated or security-reviewed. I read both.
+- **Half C** (`m1/p3/B4A4A_3A_C_PLAN.md`) is a plan under revision. It changes the reader of the history once more, and the pump is written against that reader (4.3, "Reading the Events after a cursor"). **Build 2a starts only when half C is committed.** Build 1 does not need it.
+
+**References that half C moves.** Find these by name: everything in `managed-history.ts`, and `channel.ts` after about line 1607, where the call of `managedEventWindow` gets one more line.
 
 **Words used here**
 - **Stamped Update:** has a verified author in `managed_update_sources`.
 - **Unstamped row:** a wake, a presence Event, or an old Update. It is visible only while its agent's current run is active.
+- **Hidden row:** a stored Event that a recipient may not see. Most are hidden from everybody by stored facts, and the reader's SQL leaves those out.
 - **Pump:** the one sender loop of a linked Channel.
+- **Window:** what one read of the reader returns. For the output budget, "window" means 10 seconds of a socket's share.
 - **Probe:** the Dashboard's small HTTP read that asks "may I still read this Channel?".
 - **Refresh:** the Dashboard reading the Channel again, without a word, after a reconnect.
 
-**No question is open.** Pranay has answered all of them (OD-26, OD-27, OD-29, OD-33; section 9). No build waits for an answer.
+**One question waits for Pranay: question 11 in `m1/OVERSEER.md`,** the link on the Workspace page (section 9). Only build 4b waits for it. Everything else is answered (OD-26, OD-27, OD-29, OD-33).
 
 ---
 
@@ -34,9 +37,9 @@ Sixth version. Product code and tests read at `28bebed`. **The line numbers are 
 | Viewer who is removed | Nothing live to stop | Live traffic stops at once when the push lands, and within 2 s if it is lost. Their page is emptied about 10 s later and says they no longer have access, also if they were removed while the page was reloading |
 | Agent whose grant has the reading rights and `channel.subscribe` | Socket gives only answers to its own frames | Also gets live Events, agents and Tasks, each by its own rights. **It is not sent the list of agents.** Part 4 must read that over HTTP (OD-27 (a); Pranay has been told) |
 | Agent without the reading rights | Same | Nothing new, not even its own Updates (OD-21) |
-| Person on the Workspace page who may read the Channel | Sees the Channel's name | The name is a link to `/<owner>/<repo>` |
+| Person on the Workspace page who may read the Channel | Sees the Channel's name | **Only if Pranay says yes to question 11:** the name is a link to `/<owner>/<repo>`. Otherwise as now, and they type the address |
 | Organization admin who is not in the Workspace | Sees the name | The same, without a link |
-| Person on `/<owner>/<repo>` without an Organization sign-in | Cannot get in from there | The same. They sign in at `/#/org` and follow that link |
+| Person on `/<owner>/<repo>` without an Organization sign-in | Cannot get in from there | The same. They sign in at `/#/org`, then follow that link or type the address |
 | Someone about to revoke an agent for good | Not told that its Updates disappear | Told in the dialog |
 
 **Unlinked Channel:** nothing changes: server, frames, stream, Dashboard and sign-in page.
@@ -46,15 +49,16 @@ Sixth version. Product code and tests read at `28bebed`. **The line numbers are 
 - After a reconnect, the lists of agents and Tasks can be up to about 10 s old (OD-27 (a) says so for agents). If such a read itself fails, that list stays old until one succeeds. The same holds for agents and Tasks that change in the short moment between the loading of a page and the opening of its stream (5.4).
 - **An agent's state, in a Channel with up to 50 agents:** the first change of each agent within 10 s shows at once, whatever other agents, Tasks and heartbeats do meanwhile. Only an agent that changes **again** within the same 10 s can wait, and only until those 10 s are over, if very much else happened in them.
 - **With more agents:** if hundreds change at the same moment, the last one shows after at most about 10 s for 100 agents, 20 s for 200, 30 s for 300 and 50 s for 500.
-- **A Task** can lag longer when many or long ones change at once, for example after a bulk edit on GitHub, because its whole text is sent. The last of 200 short ones shows after about 30 to 40 s, of 200 with 3 KB each after about 60 to 70 s, of 200 with 10 KB each after about 4 minutes. Loading the page again shows everything at once. Pranay has accepted this (OD-29).
+- **A Task** can lag longer when many or long ones change at once, for example after a bulk edit on GitHub, because its whole text is sent. The last of 200 short ones shows after about 30 to 40 s, of 200 with 3 KB each after about 60 to 70 s, of 200 with 10 KB each after about 4 minutes. Loading the page again shows everything at once. Pranay has accepted this (OD-29). **200 Tasks above 48 KB each take about 33 minutes,** because only one goes out every 10 s (the overseer has told Pranay).
 - **Those times hold while at most 50 agents change within the same 10 s.** One changed Task still arrives at once, whatever agents do. But when more agents change, many waiting Tasks get less room: 40 Tasks per 10 s beside 60 agents, ten beside 90 or more. If 90 or more agents change in **every** 10 s, the 200 Tasks take a little over 3 minutes when they are short or 3 KB, and about 5 minutes at 10 KB. If 300 agents and 200 short Tasks change once at the same moment, the agents are done after about 30 s and the Tasks after about 60 s. The words of OD-29 do not mention this combination, so Pranay should be told.
+- **Behind very many hidden Events a reconnect costs reads.** A page can only name the newest Event it has received. If thousands of hidden ones were stored after it, each reconnect passes them again. Nobody sees this, but it counts toward the 5 million rows a day of the free plan (4.5).
 - When an agent registers, its card appears at once. Its line in Activity comes with the refresh, **and a refresh follows only a reconnect**. Registering causes no reconnect, so without one the line comes when the person loads the page again (OD-27 (d)).
 - **A refresh keeps at most five pages of history:** the newest 5,000 Events in Activity, and the newest 1,000 of one Agent's or one Task's own history. Somebody who had loaded more loses the older ones from the page and gets them back by loading older Events again.
 - **After an unlink,** an open page of that Channel says that access is gone, and "Try again" does not bring it back. A reader with access to the repo has to sign in the ordinary way on the Channel's page.
 - One browser holds one session. Signing in at `/#/org` replaces the sign-in for unlinked Channels, and the reverse. That is so today.
 - A GitHub comment that already quotes an Update keeps the quote until that comment is next edited (OD-24).
 - `GET /api/agents` still makes two checks per agent and can answer 404 with very many. The agent list is then empty, as at a load today, and heartbeats fill it again.
-- If names cannot be loaded, the reader is `Person 1a2b3c4d` to their own page, while a Claim still holds their login. Their own Claim then looks like somebody else's (`dashboard/src/lib/state.ts:40`), until names load.
+- If names cannot be loaded, the reader is `Person 1a2b3c4d` to their own page, while a Claim still holds their login. Until names load, their own Claim looks like somebody else's (`dashboard/src/lib/state.ts:40`), and they cannot take a Task over for themselves, only for one of their agents (5.1).
 
 ---
 
@@ -63,18 +67,25 @@ Sixth version. Product code and tests read at `28bebed`. **The line numbers are 
 **Channel (`worker/src/channel.ts`)**
 - `broadcast()` (6624) sends nothing on a linked Channel, because `send()` (6612) refuses. Broadcasts wait for the commit during a registration (6625).
 - `insert()` (6530) stores an Event and broadcasts at 6579. `#postUpdate` writes the stamp **after** that broadcast, in the same transaction.
+- `peekSeq` (just after `insert`) gives every new Event a higher `seq` than any before it.
 - `#admitManagedStream` (5602) checks `after` and ignores it. A refusal is a 404 before the upgrade (5671), so the browser's socket never opens. The attachment holds exactly `managedLease`, `managedSubject`, `managedChannel`.
 - `#sendManaged` (6180) is the only way to send on a linked socket. It checks lease, floor, `until` and `recipient()`, then sends, with no `await`.
 - `#answerFrame` (6160) gives it a `recipient()` that reads `#socketExecution(ws)` (5981) again and compares it with `sameSender` (6738).
-- `#commitFrame` (6055) also refuses a permit that is older than the socket's lease: "a lease renewed under a newer policy, whose push has not arrived, outdates a permit decided before that policy". `#refuseFrame` answers only if both have the same revision. A lease renewal does **not** raise the floor (1189); a frame's permit raises it without closing any socket (6066).
+- `#commitFrame` (6055) also refuses a permit that is older than the socket's lease: "a lease renewed under a newer policy, whose push has not arrived, outdates a permit decided before that policy". `#refuseFrame` answers only if both have the same revision. A lease renewal does **not** raise the floor (1190); a frame's permit raises it without closing any socket (6066).
 - `queueManagedEnd` (4191) sets `active=0` in the Channel **before** the Organization raises any revision. For a moment only the Channel's table knows that a run is over.
-- `invalidateManagedPolicy` (1280) raises the floor and closes **every** socket with 4403, also one admitted under that very revision (5.3). `#renewManagedLeases` is at 1189, `#reclaimManaged` at 1250.
+- `invalidateManagedPolicy` (1281) raises the floor and closes **every** socket with 4403, also one admitted under that very revision (5.3). `#renewManagedLeases` is at 1190, `#reclaimManaged` at 1251.
 - The managed heartbeat (2966) updates `agents` with SQL and broadcasts nothing. **It has no rate limit,** so a run may change its agent's presence as often as it likes.
 - A registration sets `active=1` only at 3988, after its Events and `agent` broadcast were released.
 - `GET /api/tasks` and `/api/tasks/:n` (2041) return the Task as stored, with the login of a Person who holds the Claim. The list asks GitHub only until the first sync has succeeded (`tasks.ts`, `ensureSynced`).
 - `GET /api/relay` (1899) needs only `workspace.read` and returns fixed settings.
 - `GET /api/hosts` (1891) returns only `id`, `person`, `name` and `live`.
-- `prepareManagedQuery` (1360) serves `connector.channel`, `stream.event` and `stream.backlog` with the same history constituent (`:1667`, `:1774`). Its author check sits in `shared` (1589), and `connector.channel` keeps it only because its wrapper spreads the part (1836-1854). Nothing outside the Channel calls it, and no test sends stamped Updates through it.
+- A Takeover (`task.takeover`, just before 3231) accepts a Person as the new holder only if the name is the caller's own login. Anything else is 400 `invalid_holder`.
+- `prepareManagedQuery` (1361) serves `connector.channel`, `stream.event` and `stream.backlog` with the same history constituent (`:1667`, `:1774`). Its author checks sit in `shared` (1580), and `connector.channel` keeps them only because its wrapper spreads the part (1836-1854). Nothing outside the Channel calls it, and no test sends stamped Updates through it.
+
+**The reader of the history (`worker/src/managed-history.ts`)**
+- `managedEventWindow` (104) returns only rows that stored facts do not hide from everybody. **Hidden rows never reach the caller,** so the last row returned says nothing about how far the read has looked.
+- If a needed index is still to be built, it runs plain SQL (165) and returns every row, hidden ones included.
+- Each window also reads the list of tables and the agents with an active run (131-140, 170-175). `m1_agent_executions` has one row for each agent that ever registered in the Channel (3956) and no index on `active`, so that is one row read for each of them.
 
 **Tasks and agents, for the output budget**
 - A Task holds the whole Issue text **and** its Steps, which repeat lines of that text (`worker/src/tasks.ts:101-114`).
@@ -85,13 +96,14 @@ Sixth version. Product code and tests read at `28bebed`. **The line numbers are 
 - The Dashboard shows `lastSeenAt` only for an agent that is Gone or Stale, and in a tooltip (`CanvasView.tsx:83`, `AgentDetail.tsx:219`).
 
 **Organization (`worker/src/organization.ts`)**
-- `channelDecision` (1959) is synchronous and answers for at most 2,000 ms.
-- `#admittedAuthors` (2278) does not depend on the reader, apart from an agent's own page.
-- `#verifyCredentialReference` (989) has one `await`, a call back to the Channel. Everything after it is synchronous.
+- `channelDecision` (2063) is synchronous and answers for at most 2,000 ms.
+- `#admittedAuthors` (2419) does not depend on the reader, apart from an agent's own page.
+- `#admittedRuns` (2380) returns an entry for every admitted run, also when no Event is inside its range.
+- `#verifyCredentialReference` (1036) has one `await`, a call back to the Channel. Everything after it is synchronous.
 - `decide()` does not look at the target for the four reading rights.
 - For a Person, all reading rights come together with the role (`principals.ts:13-36`, `humanActions` at `:38`). `workspace.read` without the others does not exist.
-- `workspace()` (4140) writes a denied `workspace_denied` row for a reader who is not in the Workspace. The Workspace list calls it for **every** Workspace of the Organization (4225), and so does the Workspace page's roster (712).
-- `audit()` (3380) merges equal denials within a minute into one row with a count.
+- `workspace()` (4281) writes a denied `workspace_denied` row for a reader who is not in the Workspace. The Workspace list calls it for **every** Workspace of the Organization (4366), and so does the Workspace page's roster (759).
+- `audit()` (3521) merges equal denials within a minute into one row with a count.
 
 **Dashboard**
 - With an Organization session, join, Events, persons, agents and relay answer. Accounts is 404 and Tasks may be 503; both fall back to empty.
@@ -102,6 +114,7 @@ Sixth version. Product code and tests read at `28bebed`. **The line numbers are 
 - `onclose` (`http.ts`, `subscribe`) only tries again, for ever. Nothing asks whether the reader still has access.
 - On `reload` the store closes the stream, then calls `snapshot()`. A refusal is retried for ever and the page stays (`store.tsx`, `reload`, `load`).
 - `useScopedHistory`, `useEventsById` and `useEventDetail` (`dashboard/src/data/history.ts`) keep rows of their own, outside the store. The first reads again only when `loads` changes, and then starts over with one page and sets `loading` (`:47-53`).
+- "Take over" sends `{ kind: "person", person: me }` in two places: the dialog (`takeover.tsx:40`) and the command palette (`palette.tsx:197`), which takes a Task over only for the reader. With `me` undefined, both get the 400 above. A claim or a release does not send `me`.
 - A failed first load ends on the error page (`store.tsx:141`), titled "Could not reach the Channel" (`App.tsx:76`).
 - The Workspace page prints the Channel's name as plain text (`dashboard/src/org/workspace.tsx:90`).
 
@@ -132,10 +145,11 @@ Sixth version. Product code and tests read at `28bebed`. **The line numbers are 
 
 | Addition | Reason |
 |---|---|
-| The Workspace page's Channel name becomes a link | Pranay asked for exact steps to see live updates on their Mac. Without it, a Person who signed in at `/#/org` has no way to the Channel but typing its address. The page already shows the name |
+| **Waits for question 11:** the Workspace page's Channel name becomes a link | No ruling names it. Pranay asked for exact steps to see live updates on their Mac. Without the link, a Person who signed in at `/#/org` has no way to the Channel but typing its address. The page already shows the name. Nothing else in this plan depends on it |
 | A local demo script | The same request. The Dashboard has no screen to link a repo or accept an invitation |
 | A removed viewer's page is emptied | Approved, answer 5: "A removed viewer is cut off". It only takes away |
 | A 404 during a load is tried again | The rights are asked afresh each time. Pranay's OD-23 asks for the history page's failures to be fixed; this is the part that 3A leaves to the Dashboard |
+| "Take over" for oneself is not offered while the reader's name is not loaded | The server would answer 400. It changes no access (5.1) |
 | Two sentences in the "Revoke for good" dialog | OD-11: "everything the agent wrote is then hidden from everyone". Text only |
 
 **Dropped:** the sign-in button on a Channel's page. SPEC invariant 1: "Unlinked legacy Channels retain their existing access semantics in this milestone; do not silently change them."
@@ -187,7 +201,7 @@ authorizeStreamFlush(input: {
 - **A Person:** `validPerson`, and the session not expired. Membership and role are read fresh.
 - **An execution:** the credential reference, by the same code as a renewal. The call back to the Channel is left out, because the Channel checks that fact itself before asking and **again at every send** (4.3, step 6). The execution's `legacyChannel` must be this Channel.
 - **No recipient left with a right:** `authors` and `runs` are empty.
-- **Every admitted run has an entry in `runs`, with its cut range, even when `from` is later than the cut `until`.** That means "none of these Events is inside yet", not "refused". The wait rule of 4.3, step 6, needs this `until`. **It depends on 3A:** `#admittedRuns` must keep returning such an entry (3A, section 3.2, steps 3 and 4). M1-P3-108 does. Build 1 checks it (F8). If 3A ends up different, stop and report.
+- **Every admitted run has an entry in `runs`, with its cut range, even when `from` is later than the cut `until`.** That means "none of these Events is inside yet", not "refused". The wait rule of 4.3, step 6, needs this `until`. **It depends on 3A:** `#admittedRuns` must keep returning such an entry (3A, section 3.2, steps 3 and 4). It does at `a79f89b`. Build 1 checks it (F8). If 3A ends up different, stop and report.
 
 **Refactoring, with one copy of each rule and no change in behaviour**
 1. The part of `channelDecision` that builds the reader's context and deadline becomes `#readerContext`. Both callers use it, then call `decide()`.
@@ -245,22 +259,41 @@ Only an answer that counts for the socket (step 5) drops anything. A mark that o
 **A mark never sends in the same step.** The flush starts from a timer, at most every 250 ms. Otherwise it would read an Update before its stamp is written, treat it as unstamped, hide it, and move past it.
 
 **On the attachment:** one new field, `managedStream: { after, refused? }`.
-- `after` is the cursor, a stored `seq`, written at admission in the same step as the accept.
+- `after` is the cursor: this socket has passed every stored Event up to this `seq`, sent or hidden. It is written at admission in the same step as the accept. It need not be the `seq` of a stored Event.
 - `refused` lists the kinds this connection was refused (below).
 - `#reclaimManaged` clears the field together with the lease.
 
 | `?after=` | Cursor |
 |---|---|
-| Missing | Newest stored `seq` |
-| Beyond the newest | Newest stored `seq` |
+| Missing | Newest stored `seq`, or 0 if there is no Event |
+| Beyond the newest | The same |
 | Otherwise | That number, and the pump is woken |
 
 A socket without the field is set to the newest.
 
+**Reading the Events after a cursor.** Half B's SQL returns no row that is hidden from everybody, so the last row returned does not say how far the read has looked. The pump relies on this contract of the reader after half C:
+- It takes `page`. One reader walks at most 10,000 rows in `seq` order before it searches the indexes.
+- `nextInternal` is the last row **walked**, which may be a hidden one.
+- `exhausted` is true only if nothing is left.
+- While an index is still to be built, it is today's plain SQL: hidden rows are returned, and `exhausted` is true only for an empty window.
+
+For each group, in one synchronous turn:
+1. Read `newest`, the highest stored `seq` (once for the whole flush), **before** any window. New Events get a higher `seq` (`peekSeq`), so whatever is stored later lies beyond `newest`.
+2. Make a reader with `forward`, `start` = the cursor, no filter, **`page: 1000`, and empty lists for the refused authors and agents.** Sockets share a window, and who was refused for one socket must not hide a row from another.
+3. Read a window. **While it has no row and is not exhausted, read the next one from its `nextInternal`, with the same reader.** With half C's reader that is at most one more: the first passes up to 10,000 hidden rows, the second searches the indexes. Otherwise a new reader in every flush would walk 10,000 rows again and never reach the search. If `nextInternal` is missing or does not grow, the flush ends like a failed call.
+
+**The window is at its end** if it is `exhausted`, or if its `nextInternal` is `newest`. The second matters while an index is still to be built: there a window with a row is never `exhausted`, and a socket on a busy Channel would never count as caught up.
+
+If half C's final contract differs from this, stop and report.
+
 **One flush** (one at a time)
-1. Take the sockets that are open and whose lease is current. A socket that a push has just closed still holds a current lease (5.3), so "open" must be tested. For an agent's socket, `#socketExecution(ws)` must hold; keep its result as "the sender asked about". **A socket that rests stays in:** a rest holds back Events only. Whether a window of the second share has ended is looked at here and nowhere else, so a window never changes in the middle of a flush.
-2. Group them by cursor: at most 8 groups a flush, newest first, at most 1,000 rows in all. **A socket that was refused Events, or that rests, is in no group.** Its agents and Tasks go on. If Events wait for a resting socket, the pump sets its timer to the end of the rest. Read each window with 3A's `managedEventWindow`, forward, without a filter.
+1. Take the sockets that are open and whose lease is current. A socket that a push has just closed still holds a current lease (5.3), so "open" must be tested. For an agent's socket, `#socketExecution(ws)` must hold; keep its result as "the sender asked about". **A socket that rests stays in:** a rest holds back Events only. A socket whose last send was refused is left out until its own retry delay is over (4.4). Whether a window of the second share has ended is looked at here and nowhere else, so a window never changes in the middle of a flush.
+2. Read `newest`. Group the sockets by cursor: at most 8 groups a flush, newest first, at most 1,000 rows in all. **A socket whose cursor is `newest`, that was refused Events, or that rests, is in no group,** and nothing is read for it. Its agents and Tasks go on. If Events wait for a resting socket, the pump sets its timer to the end of the rest. Read each group's window as above.
+   - The 1,000 counts rows that the reader **returns**. Hidden rows that it only walks do not count.
+   - A group is read only while room for at least 500 rows is left, so that no window is tiny. A group that was left out, by the 8 or by the rows, waits for the next flush, and the pump flushes again after 250 ms without a new mark.
 3. **Hide before asking,** as 3A's `runningAuthors` does: an unstamped row whose `at` is not a date, one whose agent has no active association, one that `managedStoredEvent` refuses, and a stamp that names no valid author. A mark of an agent without an active association is dropped. Otherwise one bad row would make the whole call `invalid_flush`, retried for ever for everybody.
+
+   **If a group has no row left now, all its sockets move their cursor at once,** by the table in step 7. Nothing in the window can be shown to anybody, so no answer is needed, and `events` is not asked for them. This is the usual case behind hidden Events.
 
    Then build **one list for all groups**:
    - each author of a stamped Update once;
@@ -273,14 +306,25 @@ A socket without the field is set to the newest.
    - **Lease older than the answer:** nothing is sent, and the socket ends as it does today.
 6. For each socket, Events first and in `seq` order, then first changes, then Tasks, then later changes, then slow marks. Build **this recipient's** value and call `#sendManaged`.
    - Each unstamped row is compared with the returned range by its own time.
-   - **A row a little ahead of the Organization's clock is not hidden, it waits.** The Organization cuts `until` at its own clock. If the run was admitted and the row's time is later than the returned `until` by at most 5,000 ms, stop at this row for this socket, keep the cursor, and flush again after 250 ms. This holds also when the row is the only one, so that `from` is later than `until` (4.2). The Organization's clock moves on, so the wait ends by itself: normally after milliseconds, and always within about 5 s. A row further ahead is hidden, as the read hides it, and the cursor passes it.
+   - **A row a little ahead of the Organization's clock is not hidden, it waits.** The Organization cuts `until` at its own clock. If the run was admitted and the row's time is later than the returned `until` by at most 5,000 ms, stop at this row for this socket, and flush again after 250 ms. This holds also when the row is the only one, so that `from` is later than `until` (4.2). The Organization's clock moves on, so the wait ends by itself: normally after milliseconds, and always within about 5 s. A row further ahead is hidden, as the read hides it, and the cursor passes it.
    - `until` is the earliest of `askedAt + ANSWER_MS`, the recipient's deadline and, for unstamped rows and agents, the run's deadline.
    - `recipient()` for a Person: socket open, same subject as asked, same binding operation, Workspace and generation.
    - `recipient()` for an agent: socket open, and `#socketExecution(ws)` is not null and `sameSender` as the one asked about. This is the same rule as `#answerFrame`. It sees a run that `queueManagedEnd` ended before any revision rose.
    - For unstamped rows and `agent` frames it also checks the **author's** association (4.1).
    - It does not check the lease, so a missing lease check in `#sendManaged` still shows in a test.
    - Agents and Tasks are read from storage at this moment.
-7. The cursor moves only after a successful send, or silently past a row that is hidden from this recipient. When the window is exhausted and no row waits, it moves to the newest `seq` read in step 2.
+7. **Move the cursor, for each socket on its own,** only after a successful send, or silently past a row that is hidden from this recipient:
+
+| What happened in this window, for this socket | Cursor | Then |
+|---|---|---|
+| **A row waits** for the clock, or its send was refused | Directly in front of that row: its `seq` less 1 | It is read again: after 250 ms, or after the socket's own delay (4.4) |
+| **Everything was sent or is hidden** from this recipient, and the window is not at its end | `nextInternal` | Flush again after 250 ms, **without waiting for a new mark** |
+| The same, and the window is **at its end** | The `newest` of step 2 | The socket is caught up |
+
+   - `seq` less 1 is safe: everything before that row was sent or is hidden, and no Event can be stored there later. So hidden rows in front of a waiting row are not read again at every try.
+   - `newest` is always the value of step 2, never one read after the answer. An Event stored while the check was pending has a higher `seq` and would be lost.
+   - **All sockets that are caught up have the same cursor,** hidden Events or not, and so form one group from the next Event on.
+   - An answer that failed or does not count for a socket moves nothing.
 
 **Output budget: two shares that never mix.** The approved total of 200 messages or 512 KB per 10 s stays, with the one exception of OD-29 below. A window opens with a share's first message and lasts 10 s. One that ends while a check is pending ends for the next flush (step 1), so it can last up to 2 s longer, never shorter.
 
@@ -355,7 +399,7 @@ export function fits(sent: Sent, kind: "first" | "other" | "task", bytes: number
 | 300 agents and 200 short Tasks at the same moment, once | First 90 agents and 10 Tasks | Agents about 30 s, Tasks about 60 s |
 | Slow marks | 40, so about 120 agents each 30 s | Later still while Tasks, later changes or more than 50 first changes use the room |
 
-**`reload` for a backlog:** if more than 100 Events (`MAX_STREAM_REPLAY`) visible to this recipient are in the window, or have been sent since it was last caught up, send one `reload` and move the cursor to the newest. Hidden rows never count.
+**`reload` for a backlog:** if more than 100 Events (`MAX_STREAM_REPLAY`) visible to this recipient are in the window, or have been sent since it was last caught up (step 7), send one `reload` and move the cursor to the `newest` of step 2. Hidden rows never count, neither those the reader leaves out nor those refused in step 3 or by the answer. The count is in memory; after an eviction it starts at 0, so that at most 100 more Events go out before a `reload`.
 
 **Refusals remembered:** a kind that is refused goes into `managedStream.refused`, and the pump does not ask for it again on that connection. A `null` counts as all kinds. It is on the attachment because an idle Channel hibernates; kept only in memory, the same connection would leave a row again and again. Any change of rights closes the socket, so this cannot hide a new right. No allowed answer is kept after its flush. **The cursor of a socket that was refused Events is never read again,** neither by a flush nor by a renewal run, because it could only wake the pump for nothing.
 
@@ -363,8 +407,8 @@ export function fits(sent: Sent, kind: "first" | "other" | "task", bytes: number
 
 | What happens | Result |
 |---|---|
-| Organization slow, unreachable or refusing the whole call | Nothing sent, no cursor moves, marks stay. Retry after 250 ms, doubling to 5 s |
-| Answer older than 2 s, or a single send refused although the socket is open | Nothing more is sent to that socket in this flush. Its cursor and marks stay, and it is tried again in the same way |
+| Organization slow, unreachable or refusing the whole call | Nothing sent, no cursor moves, marks stay. **The pump** tries again after 250 ms, doubling to 5 s. Only a failed call delays the whole pump |
+| Answer older than 2 s, or a single send refused although the socket is open | Nothing more is sent to that socket in this flush. Its cursor stands directly in front of that Event, and its marks stay. **The delay belongs to that socket alone:** it is tried again after 250 ms, doubling to 5 s, and a successful send ends it. The pump goes on for the others |
 | Revocation while a check is pending, or between two sends | The floor rises and the next `#sendManaged` refuses |
 | A lease is renewed under a newer policy while an older question is pending | The old answer does not count for that socket. The next flush asks again |
 | Revocation push lost | The next flush asks afresh and is refused. An idle socket ends at its renewal, within 5 s, having received nothing |
@@ -373,9 +417,10 @@ export function fits(sent: Sent, kind: "first" | "other" | "task", bytes: number
 | Unlink or relink during a check | The binding differs, so nothing is sent. `prepareBinding` closes the sockets and clears the pump |
 | An author's run ends while the check is pending | Its unstamped rows and agent frame are held back. Its stamped Updates still go out (OD-3) |
 | The recipient's own run ends while the check is pending | That socket gets nothing more |
+| A run ends while one of its rows waits for the clock | The next window no longer returns the row, and the cursor passes it |
 | Rolled-back write | A harmless mark: the flush finds no row |
-| Hibernation | Cursors and refusals are on the attachments. A timer or call in flight keeps the object awake |
-| Eviction | Marks are lost. Each renewal run compares the newest `seq` with the cursors, **except those of sockets that were refused Events**, and wakes the pump. An agent comes back with its next heartbeat, a Task with its next change or load |
+| Hibernation | Cursors and refusals are on the attachments. A timer or call in flight keeps the object awake, also the timer of a flush that follows without a mark |
+| Eviction | Marks are lost. Each renewal run compares the newest `seq` with the cursors, **except those of sockets that were refused Events**, and wakes the pump. A socket that is caught up stands at the newest, also behind hidden Events, so it does not wake the pump. An agent comes back with its next heartbeat, a Task with its next change or load |
 | Slow client | The output budget bounds what is queued. I know of no backpressure signal for these sockets |
 | Everybody reconnects | Each client waits a random 250 to 1,250 ms. One admission call each; backlogs with the same cursor share a window and one question |
 
@@ -386,14 +431,35 @@ export function fits(sent: Sent, kind: "first" | "other" | "task", bytes: number
 | Situation | Organization calls | Rows |
 |---|---|---|
 | Nobody watching, or nothing happening | 0, beside today's lease renewals | One `MAX(seq)` per renewal run |
-| 20 Events within 250 ms, 50 sockets | 1 | Channel: the new rows and their stamps. Organization: the state once, about 5 rows for each agent recipient, 2 for each author, one scan of the runs |
-| 50 agents heartbeating every 30 s | At most 4 a second | One scan of the runs each |
+| 20 Events within 250 ms, 50 sockets | 1 | Channel: the new rows and their stamps, and what each window reads (below). Organization: the state once, about 5 rows for each agent recipient, 2 for each author, one scan of the runs |
+| 50 agents heartbeating every 30 s | At most 4 a second | One scan of the runs each. No Event is read: every cursor is at the newest |
 | 200 long Tasks waiting | One flush at the start of each window, and those that Events and agents cause | The Tasks that go out, and the first waiting one in each flush |
 | A page opened, or loaded again after a `reload` | The admission | One more read of the agents and the Tasks, 2 to 7 s later |
 | One policy change, 50 Dashboards | 50 admissions, plus one refresh each, spread over 2 to 7 s | Each reads agents and Tasks. With history and names, if those were last read at least 15 s ago, it is a normal page load without a join |
 | A policy change every second, 50 Dashboards | 50 admissions a second. Each Dashboard reads the agents and the Tasks about every 5 s, so together about 10 reads of each a second; history and names at most every 15 s, about 3 reads a second | Two checks per agent and read. `history.runs` (3A) can make that cheaper later. The Task list comes from the Channel's own storage, but carries every text |
 
-**The builder measures** one `authorizeStreamFlush` with 250 recipients, 100 authors and 100 runs, with 1,024 stored runs. Over 500 ms: lower the 250 until it fits, and record the numbers in the notes.
+**Rows read for the Events of one group.** All numbers are calculated from the code and from the measurements in half B's notes and half C's plan.
+
+| Behind the cursor | Rows read | How often |
+|---|---|---|
+| Nothing | 1, for `newest`, for the whole flush | Each flush |
+| *n* new Events | *n*, a lookup of the stamp for each Update, the list of tables, **and one row for each agent that ever registered in this Channel** | Once. The last part comes back with every window until B4a-6 prunes `m1_agent_executions` |
+| Up to 10,000 hidden Events | The same with their number. No Organization call if nothing is left to ask about | Once for each connection. A second flush does not read them again |
+| More hidden Events, indexes built | 10,000, then what the index search needs: next to nothing for wakes of ended agents, up to about 55,000 in half B's cases | The same, in one flush |
+| More hidden Events, index too large | 10,000, then the rest of the table: 100,000, 300,000 or 1,000,000 rows, in about 20, 45 or 120 ms on a developer's Mac, during which the Channel answers nothing else | The same, in one flush |
+| Hidden Events, index still to be built | Every row, 1,000 in each flush, so 4,000 Events a second | The same. 10,000 take about 2.5 s; with more, the page itself does not load (3A) |
+| A thousand or more Updates by an author whom only the Organization refuses | They are returned: 1,000 in each flush, with one question each | The same |
+| A row that waits for the clock | That row and what came after it, all written within about 5 s | At most about 20 times |
+| A failed Organization call | The whole window again | At most every 5 s |
+
+- **Each new connection starts at the newest Event that its page has received.** Telling it more would show that hidden Events exist. So after every policy change these reads are repeated: once for each flush in which such a connection arrives, about 4 or 5 for 50 Dashboards, not 50. On a Channel with 1,000,000 hidden Events and an index that is too large, that is about 5 million rows for one policy change, a whole day of the free plan. It belongs to the point that STATUS (open decision 2) already lists before any deployment.
+- **The worst flush** has 8 groups that are all more than 10,000 rows behind, each with its own walk and search. After a reconnect most pages name the same Event, so they are one group.
+
+**The builder measures**
+- one `authorizeStreamFlush` with 250 recipients, 100 authors and 100 runs, with 1,024 stored runs. Over 500 ms: lower the 250 until it fits;
+- the rows and the time of one flush with one new Event and 1,024 agents in the Channel's table; behind 50,000 hidden Events with indexes built; and behind 100,000 with an index that is too large.
+
+All numbers go into the notes.
 
 ---
 
@@ -407,7 +473,7 @@ export function fits(sent: Sent, kind: "first" | "other" | "task", bytes: number
 
 - **Source:** the Workspace page's own answer, `GET /api/m1/workspaces/:id/roster` (`worker/src/workspace-api.ts:251-277`). The rule is therefore the same by construction, and the server does not change.
 - **Finding the Workspace:**
-  1. The Workspace page stores the ID in `sessionStorage`, under the repo's name, when it shows the link. A reader who follows the link in the same tab causes no search, and neither does a reload.
+  1. With the link of build 4b, the Workspace page stores the ID in `sessionStorage`, under the repo's name, when it shows the link. A reader who follows the link in the same tab causes no search. Without that build, the first load in a tab searches. A reload of the tab never does.
   2. The roster's `workspace.channel` must equal this repo. If not, or if the roster answers 404, forget the ID and search once.
   3. The search asks `GET /organizations`, then each one's `/workspaces`, following pages, until `channel` equals this repo. The result is stored. It runs at most once per page load.
 - **Label:** `personFromLogin(login)` if a profile exists, otherwise `Person ` and the first 8 characters of the ID. If somebody else's label equals `me`, use the short ID.
@@ -415,6 +481,13 @@ export function fits(sent: Sent, kind: "first" | "other" | "task", bytes: number
 - **Every** Event, agent and Person goes through one adapter: snapshot, older pages, scoped pages, `ids`, wakes, summary and live frames. An Event by `{ personId }` becomes `{ kind: "person", person: <label>, personId }`, which ends both "undefined" places.
 - **When the names change, everything loaded is labelled again** from its `personId`, by one function that the store and the hooks in `history.ts` use. Otherwise an old login would stay on a row whose own read had failed. A chosen Person filter that is no longer offered is cleared, for the same reason.
 - **Live:** an unknown ID causes one refetch, at most every 30 s, and shows the short ID meanwhile. A refetch **replaces** the map.
+
+**"Take over", for the reader themselves.** The server takes only the caller's own login as a Person (section 2).
+- The state gets an optional field `myLogin`: the reader's login when their profile is loaded, `null` when it is not. An unlinked source does not have it, and then `me` is used as today.
+- **With the login loaded,** the dialog (`takeover.tsx`) and the palette (`palette.tsx`) send that login.
+- **Without it, taking over for oneself is not offered, and the page says why.** The dialog leaves out "Me" and says "Your name has not loaded, so you cannot take this Task yourself. Load the page again." The reader's own agents stay, because they are sent by Agent ID. If there are none, its "Take over" button is disabled. The palette lists the Stale Tasks disabled, under the same sentence.
+- The dialog remembers the chosen **holder**, not its place in the list. Otherwise names that load while it is open would put "Me" in front and change the choice.
+- This changes no access: the server decides as before, and would have answered 400.
 
 **Agent fields the server leaves out.** `secretMasking` and `canReceiveInterrupts` get `true`, which prints nothing. `proxyMode` stays **unknown**: the server does not say it, and an owner may have set it to raw. `AgentDetail.tsx:584` shows its "Proxy mode" row only if the mode is known. An unlinked Channel always sends it, so nothing changes there.
 
@@ -506,8 +579,8 @@ While history, Tasks or names have failed, they are read again after 5 s, doubli
 
 ### 5.5 Workspace page and dialog
 
-- `org/workspace.tsx:90`: the Channel's name becomes a link to `/<owner>/<repo>` only if `roster.you.actions` contains `channel.history.read` and `channelKey` accepts the name. Its ID is stored as in 5.1. An Organization admin outside the Workspace has no such action; the link would lead them to a 404 and a sign-in page that replaces their session.
-- `org/views.tsx:484`, added after today's text: "All its Updates then disappear for everyone, in every Workspace. A GitHub comment that already quotes one keeps the quote until that comment is next edited." It does not say "for good", because after an unlink everyone with access to the repo sees every stored Update (OD-17).
+- **Build 4b, waits for question 11.** `org/workspace.tsx:90`: the Channel's name becomes a link to `/<owner>/<repo>` only if `roster.you.actions` contains `channel.history.read` and `channelKey` accepts the name. Its ID is stored as in 5.1. An Organization admin outside the Workspace has no such action; the link would lead them to a 404 and a sign-in page that replaces their session.
+- **Build 4a.** `org/views.tsx:484`, added after today's text: "All its Updates then disappear for everyone, in every Workspace. A GitHub comment that already quotes one keeps the quote until that comment is next edited." It does not say "for good", because after an unlink everyone with access to the repo sees every stored Update (OD-17).
 
 ---
 
@@ -548,7 +621,7 @@ The test starts with an empty window and adds one first change, one "other" mess
 
 | | Test |
 |---|---|
-| F1 | answers each recipient by its own rights: manager, viewer, agent with all rights, without `task.read`, without reading rights, removed member |
+| F1 | answers each recipient by its own rights: manager, viewer, agent with all rights, without `task.read`, without reading rights, removed member, **and an agent with the reading rights but without `channel.subscribe`: `null`** |
 | F2 | gives the same authors and runs as `history.authors` and `history.runs`, for every case of those two suites |
 | F3 | refuses an execution with a rotated credential, a revoked run, an expired grant, or a run on another Channel |
 | F4 | refuses a Person whose session has expired |
@@ -580,7 +653,7 @@ The test starts with an empty window and adds one first change, one "other" mess
 | L10 | sends nothing after an unlink, or for another operation, during the check |
 | L11a | holds back an unstamped row and an agent whose run ends while the check is pending |
 | L11b | sends nothing to an agent whose **own** run ends while the check is pending. The test sets `active=0` in the Channel's table only, so no revision rises, and checks that the socket is still open and that a Person's socket gets the Event |
-| L12 | keeps the cursor and tries again after a failed check, and loses no Event written meanwhile. **Also when the check succeeds and the send is then refused because `until` has passed:** the Event arrives exactly once, in the next flush |
+| L12 | keeps the cursor and tries again after a failed check, and loses no Event written meanwhile. **Also when the check succeeds and the send is then refused because `until` has passed:** the Event arrives exactly once, in a later flush, also with hidden rows stored behind it. **The refused socket waits alone:** after three refused sends in a row, an Event stored then reaches another socket in the next flush, 250 ms later, while the first is still waiting. After a failed call, both wait |
 | L13 | shows a heartbeat's presence at once, and an unchanged one at most every 15 s and after a real change |
 | L14 | shows an agent when its registration completes, and never a gone agent |
 | L15 | sends no person, account, verdict, Local Event or Directive |
@@ -588,11 +661,11 @@ The test starts with an empty window and adds one first change, one "other" mess
 | L16b | keeps room for changed agents. 100 slow marks give 40 frames; then an agent, **one of those forty**, whose presence changes arrives in the next flush, in the same window. The same after 100 `agent` broadcasts that change only a name, model or approval prompt. **In a window of its own: three agents change their presence at every flush for 8 s (32 flushes); then a fourth, which changes once, arrives in the next flush. The three have had 43 frames by then: their first changes and 40 later ones. Their latest state arrives with the first flush of the next window.** Also checks that the longest possible `agent` frame is below 640 bytes |
 | L16c | (build 2b) with 200 Tasks of 3 KB waiting and the Tasks' part used up, a changed agent arrives in the next flush. With 60 changed agents and 200 short Tasks waiting at the start of a window, all 60 agents go before the first Task, in that window, and then 40 Tasks |
 | L17 | asks once, not again, for a kind that was refused, **also after hibernation**; a new connection asks again. **A socket that was refused Events does not wake the pump at renewals, although newer Events are stored** |
-| L18 | does not let the end of one agent's grant shorten another author's Events |
+| L18 | does not let the end of one agent's grant shorten another author's Events. **After that agent's grant has ended, while the answer is still less than 2 s old, its own row and its `agent` frame are not sent** |
 | L19 | holds a presence Event 400 ms ahead of the Organization's clock, then delivers it once and in order; passes one that is a minute ahead and delivers the Event behind it |
 | L20 | (build 2b) sends a Task of 300 KB that came after others: not in the running window, but first in the next one. In that same window a changed agent and an Event still arrive, and the next Task goes in the window after |
 | L21 | (build 2b) starves no Task. One goes out in every window although 100 agents change in each. One goes in the next flush after 100 slow marks. **One also goes in the next flush after three agents have used the 40 later changes and 60 other agents have then changed at once. And the other way round: 60 agents change, three of them then change at every flush until nothing more goes out (60 first changes and 30 later ones), then one Task changes and arrives in the next flush.** One that changes again and again while 200 others wait keeps its place and is sent once, with its latest text |
-| L22 | asks the rule at every send. The pump gets a stand-in that writes down each question and answers as `fits` does. **Before every `agent` and `task` frame that the socket receives, the last question was about that kind and that frame's exact length, with counts equal to all that this socket had received in the window, and the answer was yes.** Then a stand-in that says no from the fourth send of a flush on: three frames go out, Events go on, and the rest follow once it says yes. (Build 2b) A window with 90 first changes ends while a check for 60 waiting Tasks is pending: ten Tasks go in that flush, and 90 of the 200 waiting agents go first in the next one |
+| L22 | asks the rule at every send. The pump gets a stand-in that writes down each question and answers as `fits` does. **Before every `agent` and `task` frame that the socket receives, the last question was about that kind and that frame's exact length, with counts equal to all that this socket had received in the window, and the answer was yes.** Then a stand-in that says no from the fourth send of a flush on: three frames go out, Events go on, and the rest follow once it says yes. **Then one `agent` send is refused, because `until` has passed, with the socket still open: the counts in the next question equal what the socket has received, without the refused frame.** (Build 2b) The same with a `task` send. A window with 90 first changes ends while a check for 60 waiting Tasks is pending: ten Tasks go in that flush, and 90 of the 200 waiting agents go first in the next one |
 | L23 | **asks no more for what can never be sent.** After each case the pump's clock runs on for 60 s without a new mark, and the test counts the calls. An agent whose grant has run out, so that no revision rises: one call. An agent that changes after this socket was refused agents: none. An unchanged heartbeat one second after a frame of that agent: none before the 15 s are over, then one. (Build 2b) A Task that waits for the next window and is deleted meanwhile: none, and no frame |
 
 Tests that need several windows move the pump's clock; they do not wait.
@@ -602,18 +675,31 @@ Tests that need several windows move the pump's clock; they do not wait.
 | | Test |
 |---|---|
 | K1 | starts at the newest without `after`, and with one beyond the newest |
-| K2 | sends 100 visible Events, and `reload` alone for 101 |
-| K3 | sends no `reload` for 5,000 hidden rows, and still delivers the visible Event behind them |
+| K2 | sends 100 visible Events, and `reload` alone for 101. **With an index still to be built, 101 visible Events, one before each flush, all arrive, without a `reload`** |
+| K3 | passes hidden rows once and loses nothing behind them. Cases below |
 | K4 | resumes after hibernation and after eviction without a gap |
-| K5 | delivers Events written while the backlog check is pending, once each |
+| K5 | delivers Events written while the backlog check is pending, once each. The first window is at its end, so the cursor moves to the `newest` read before the question |
 | K6 | serves sockets with different cursors in one flush, with unstamped rows by **one** agent at different times in both groups, and a mark for that agent |
 | K7 | goes on past a stored row with an unreadable time and rows by an agent that is not running, and asks about neither |
 | K8 | loses nothing when a push closes a socket admitted at that same revision: the next one, with the same `after`, gets the Event. The test forces the order itself and does not use `open()`, which waits for the pushes |
 | K9 | leaves nothing of the stream on a reclaimed socket |
 
+**The cases of K3.** No case sends a `reload`. "Reads" are the rows read by statements on `events`, counted as `metered` does in `managed-history-busy.test.ts`. The test gets its own copy of that helper; the file does not change.
+
+| | Stored after the cursor | Must happen |
+|---|---|---|
+| K3a | One visible Event, then 5,000 hidden ones | It arrives. **Then another visible Event is stored: it arrives, and that second flush reads fewer than 100 rows.** A renewal run after that starts no flush |
+| K3b | 5,000 hidden ones and nothing else | No frame and no Organization call. After one more hidden Event, the next flush reads fewer than 100 rows |
+| K3c | 5,000 hidden ones, then a visible one | It arrives |
+| K3d | 20,500 wakes of an ended agent, then a visible Event | It arrives in the **first** flush |
+| K3e | 1,500 Updates of an agent revoked for good, then a visible Event. Also, with an index still to be built: 2,500 old Updates by Persons, then a visible Event | It arrives without any new mark, and each window starts where the one before stopped |
+| K3f | 5,000 hidden ones, a presence Event 400 ms ahead of the Organization's clock, then three hidden ones | **The waiting Event arrives, once,** and each flush after the first reads fewer than 100 rows |
+
 **`worker/test/managed-stream-parity.test.ts`**
 - P1: for a manager, a viewer, an agent with all rights and one without `task.read`, every `event`, `agent` and (build 2b) `task` value equals the HTTP read of the same reader, a claimer's login included. It covers stamped, addressed, old, wake, presence and Task-numbered rows.
 - P2: what each reader does **not** receive is exactly what HTTP leaves out.
+  - **The old rows include one without a stamp by an agent that is running now, from before that run's `startedAt`.** Nobody gets it. The reader returns it, because the agent is running; only the range hides it.
+  - **An agent with `channel.subscribe` but without `channel.update.read`, and another without `channel.history.read`,** get nothing for a Person's Update, nothing for their own, and no `reload` for 101 Events. In the same flush another socket gets the Updates, and the `reload`.
 
 **`dashboard/test/linked-channel.test.tsx`**
 
@@ -627,17 +713,18 @@ Tests that need several windows move the pump's clock; they do not wait.
 | D6 | drops hidden rows, lost Task numbers and ended agents at the refresh, in Activity and in an Agent's History, and keeps older pages and what arrived live. **With three pages loaded in an Agent's History, all three are there afterwards, the old rows stay until the new ones replace them, and `loading` is never true. With seven, five remain and "Show older" brings the next** |
 | D7 | empties the page when access is gone, with a stream that **never opens again**: after a 4403; after a connection that just dropped; **and after a `reload` whose snapshot is refused, where no connection fails**. "Try again" stays on the page |
 | D8 | replaces names instead of merging them, also on rows whose own read failed, and clears a chosen Person filter that is no longer offered |
-| D9 | uses the Workspace the reader came from without searching; searches once if none is stored, or if the stored one has another Channel |
+| D9 | uses a stored Workspace without searching (the test stores the ID itself); searches once if none is stored, or if the stored one has another Channel |
 | D10 | renders the views with managed agents, without a "Proxy mode" row, and opens "Start an Agent" beside a Host whose folders are unknown |
 | D11 | keeps the page when the server is down, when only the history read answers 404, and after a single refused probe |
 | D12 | clears names, agents or Tasks that are refused twice on a live stream; keeps them on a 503, and when the stream dropped during the read |
 | D13 | with five members, lists nobody in the top bar and shows no time or place beside another Person in Now and Agents; Activity's filter offers only the reader and the author of an Update on the page |
-| D14 | **shows, within 10 s of each reconnect, an agent and a Task that changed while no stream was open,** when three reconnects follow each other a second apart and when a full refresh ran 5 s before. **Also shows, within 10 s, an agent and a Task that changed after the page had read them and before its stream opened: at the first connection, and after a `reload`. No frame is sent for any of them** |
+| D14 | **shows, within 10 s of the first reconnect, an agent and a Task that changed while no stream was open.** Eight reconnects follow each other a second apart, the random delay is fixed at its longest, 7 s, and a full refresh began 1 to 2 s before the first reconnect. A change just before the last reconnect shows within 10 s of that one. **Also shows, within 10 s, an agent and a Task that changed after the page had read them and before its stream opened: at the first connection, and after a `reload`. No frame is sent for any of them** |
 | D15 | connects again, asks no probe and keeps the page when a connection opens and is closed at once with 4403, twice |
+| D16 | "Take over": with names loaded, "Me" sends the reader's login, from the dialog and from the palette. Without names, neither offers it and both give the reason; the dialog still offers the reader's own agent and sends its Agent ID, and without an agent its button is disabled. Nothing sends `Person 1a2b3c4d`. If names load while the dialog is open with an agent chosen, that agent stays chosen |
 
 **Added to `org.test.tsx`**
-- O1: the link to the Channel for a reader with `channel.history.read`, and plain text for an Organization admin outside the Workspace.
-- O2: the dialog's two sentences.
+- O1 (build 4b, waits for question 11): the link to the Channel for a reader with `channel.history.read`, and plain text for an Organization admin outside the Workspace.
+- O2 (build 4a): the dialog's two sentences.
 
 Add `managed-pump.ts` to the files that `managed-source-inventory.test.ts` scans.
 
@@ -665,7 +752,7 @@ Each alone, in a scratch copy, beside an unmutated control. U1 and U2 are in bui
 | 16 | Do not compare the binding operation at send | L10 |
 | 17 | Move the cursor before sending | L12 (the refused send) |
 | 18 | Move the cursor after a failed check | L12 |
-| 19 | Count hidden rows toward `reload` | K3 |
+| 19 | Count hidden rows toward `reload` | K3 (K3e) |
 | 20 | Send straight from `broadcast()` | L6 |
 | 21 | Flush in the same step as the mark | L1 |
 | 22 | Send the raw Agent | P1 |
@@ -713,7 +800,7 @@ Each alone, in a scratch copy, beside an unmutated control. U1 and U2 are in bui
 | 64 | Apply the 15 s limit to the list of agents | D14 |
 | 65 | Count a refusal from a read during which the stream dropped | D12 |
 | 66 | Count a connection that opened and was closed at once as failed | D15 |
-| 67 | Show the Channel's link without `channel.history.read` | O1 |
+| 67 | Show the Channel's link without `channel.history.read` (build 4b, waits for question 11) | O1 |
 | 68 | Show "Digest" when the mode is unknown | D10 |
 | 69 | Offer a Host whose folders are unknown | D10 |
 | 70 | No room kept for changed agents: Tasks and slow marks may use the whole second share (no C2, no C3) | U1, L16b |
@@ -752,8 +839,25 @@ Each alone, in a scratch copy, beside an unmutated control. U1 and U2 are in bui
 | 103 | Keep the mark of a deleted Task (build 2b) | L23 |
 | 104 | After a reconnect, read only the agents with the timer, and the Tasks at most every 15 s | D14 |
 | 105 | Compare an answer only with the floor, not with the socket's lease | L8 (the case with an unchanged floor) |
+| 106 | Window at its end: move the cursor to the last row **returned**, as the sixth version did | K3a |
+| 107 | A row waits: move the cursor to `nextInternal` or `newest` all the same | K3f |
+| 108 | A row waits: leave the cursor where it was, not directly in front of the row | K3f (rows read) |
+| 109 | Window not at its end: move the cursor to `newest` | K3e |
+| 110 | Window not at its end: leave the cursor where it was | K3e |
+| 111 | Window not at its end: wait for a new mark before the next flush | K3e |
+| 112 | Use the `max(seq)` read after the window and its answer, when the cursor moves | K5 |
+| 113 | Move the cursor only after an answer, so not when nothing is asked | K3b |
+| 114 | Read only one window for each group and flush, even if it has no row | K3d |
+| 115 | Take only `exhausted` as the end, not `nextInternal` equal to `newest` | K2 (index still to be built) |
+| 116 | Count an `agent` or `task` before the send | L22 (the refused send) |
+| 117 | Let a refused send delay the whole pump | L12 |
+| 118 | Offer "Me" in the Takeover dialog without the login | D16 |
+| 119 | Offer a Takeover in the palette without the login | D16 |
+| 120 | Remember the chosen holder by its place in the list | D16 |
 
-**Not a mutation of its own:** leaving out only the comparison with the floor. No test can see it: a socket whose lease is below the floor is refused by `#sendManaged`, and one whose lease is newer than the answer is skipped. The comparison saves work and stays as a second guard.
+**Not mutations of their own,** because no test can see them:
+- Leaving out only the comparison with the floor (step 5). A socket whose lease is below the floor is refused by `#sendManaged`, and one whose lease is newer than the answer is skipped. The comparison saves work and stays as a second guard.
+- Reading `max(seq)` after the window but still in the same synchronous turn. Nothing can be stored in between. The order is kept so that a later `await` between the two cannot lose an Event. The version that does harm, after the answer, is mutation 112.
 
 ---
 
@@ -775,18 +879,23 @@ Every other "no messages" assertion must hold unchanged: `managed-stream-acks.te
 The shared helper `managed-stream-cases.ts` is not changed by this step.
 
 **Screenshots.** No picture among the 253 changes.
-- `org-workspace` and `org-workspace-bob` draw "Operations", which has no repo in the demo data (`dashboard/src/org/mock.ts:178-186`), so they have no link.
+- `org-workspace` and `org-workspace-bob` draw "Operations", which has no repo in the demo data (`dashboard/src/org/mock.ts:178-186`), so they would have no link either.
 - `org-agents` does not open the dialog.
 - The Channel pages are drawn from the simulated Channel, which is not linked.
 
-So the link, the dialog text and the "no longer have access" page have no picture. The builder looks at them at 1440 and 390 pixels in the demo of section 11. If a picture does change, stop and report.
+So the link, the dialog text, the "no longer have access" page and the Takeover dialog without a name have no picture. The builder looks at them at 1440 and 390 pixels in the demo of section 11. If a picture does change, stop and report.
 
 ---
 
-## 9. Pranay's rulings on this plan
+## 9. Pranay's rulings on this plan, and one open question
 
-No question is open.
+**Question 11 (`m1/OVERSEER.md`), waiting to be asked by the overseer: may the Channel's name on the Workspace page become a link** to `/<owner>/<repo>`, for a Person who may read that Channel?
+- (a) **Yes (recommended).** Otherwise they must type the address.
+- (b) No.
 
+It changes no access. It is an addition that the approved Part 3 does not name. Only build 4b waits: the link, O1, mutation 67, and the storing of the Workspace ID in 5.1. Everything else, the demo included, works without it.
+
+**Answered**
 - **OD-26:** the live `task` frame carries the same login as the read. A later slice of its own (5c in `OVERSEER.md`) applies OD-18's rule to Tasks.
 - **OD-27:** all four differences are accepted, in the quoted words. How the design keeps them:
 
@@ -819,24 +928,33 @@ Each build is one commit, with its own mutations, gate and review.
 | 1. Organization | `organization.ts`; `managed-stream-flush.test.ts`; V1 in `managed-update-visibility.test.ts`; inventory row O23 (the inventory test demands it) | Nothing |
 | 2a. Pump | new `managed-pump.ts` and `managed-stream-budget.ts`; `channel.ts`; `managed-update-sources.ts` (export the stamp lookup, so there is one copy); the budget, live, backlog and parity tests; section 8; inventory | `event`, `agent`, `reload` |
 | 2b. Tasks | `managed-pump.ts`, `channel.ts`; L5b, L16c, L20, L21, P1, and the Task parts of L22 and L23; inventory | `task` |
-| 3. Dashboard data | new `linked.ts`; `http.ts`, `store.tsx`, `source.ts`, `history.ts`; `App.tsx` (the "no longer have access" page), `nav.tsx`; `ActivityView.tsx`, `TasksView.tsx`, `AgentDetail.tsx`, `start-agent.tsx`; `linked-channel.test.tsx` | Names and live views |
-| 4. Link and local demo | `org/workspace.tsx`, `org/views.tsx`; new `scripts/linked-demo.ts`; `worker/package.json`; `org.test.tsx` | Link, dialog, demo |
+| 3. Dashboard data | new `linked.ts`; `http.ts`, `store.tsx`, `source.ts`, `history.ts`; `App.tsx` (the "no longer have access" page), `nav.tsx`; `ActivityView.tsx`, `TasksView.tsx`, `AgentDetail.tsx`, `start-agent.tsx`, `takeover.tsx`, `palette.tsx`; `linked-channel.test.tsx` | Names and live views |
+| 4a. Dialog and local demo | `org/views.tsx`; new `scripts/linked-demo.ts`; `worker/package.json`; O2 in `org.test.tsx` | Dialog, demo |
+| 4b. Link, **waits for question 11** | `org/workspace.tsx`; O1 in `org.test.tsx`; one line of the demo's printed steps | Link |
 
 - **Build 1 depends on 3A in one point:** an admitted run must come back with a range even when `from` is later than the cut `until` (4.2, F8).
+- **Build 2a depends on half C:** `page`, `nextInternal` as the last row walked, `exhausted` only when nothing is left (4.3). It starts when half C is committed.
 - **Build 2a** contains the whole rule of the second share, its Task conditions included, with U1 to U3. Until 2b, later changes and slow marks are the only users of the Tasks' part. Build 2b does not touch `managed-stream-budget.ts`.
 - **OD-30 (the Claims of a normally ended agent, the slice after this one):** nothing here depends on it. Until then such a Claim is not Stale, so a live `task` frame shows the Task as held, exactly as the read does; afterwards the write that makes it Stale broadcasts the Task, and the pump sends it without a change.
-- **Not touched:** `main.tsx`, `components/domain/join.tsx`, `lib/session.ts`, `org/source.ts`.
-- **Order:** 3A, then 1, 2a, 2b, 3, 4. The dialog's second sentence in build 4 is true since M1-P3-105.
+- **Not touched:** `main.tsx`, `components/domain/join.tsx`, `lib/session.ts`, `org/source.ts`, `managed-history.ts`.
+- **Order:** 3A with half C, then 1, 2a, 2b, 3, 4a; 4b at any time after 3, once question 11 is answered. The dialog's second sentence in build 4a is true since M1-P3-105.
 
 **Records**
 - **Inventory:** W10, W11, C20, H06, O09, O21, new O23. W10 and W11 say that `stream.event` and `stream.backlog` stay preparation only and that the pump does not use them. The closed frames keep their classes.
-- **Notes:** a new section with the 2 s and 5 s bounds, the reconnect on every policy change, the table in section 3, the output budget with the rule, its three promises and the table of waits in 4.3, OD-26, OD-27, OD-29 and OD-33 with the numbers of section 9, **that one very large Task may pass the 512 KB of a window once, as OD-29 allows**, that Tasks get less room beside more than 50 changing agents, which marks are dropped, the second read of agents and Tasks after every connection, the five-page limit, the page after an unlink ("Try again" cannot help, sign in the ordinary way), the audit rows in 5.1, the reader's own Claim without names, the measured numbers, and a correction of the B4a-2 sentence. The first observation of "Update visibility review" is closed by V1.
+- **Notes:** a new section with
+  - the 2 s and 5 s bounds, the reconnect on every policy change, and the table in section 3;
+  - the reader's contract, the three cursor cases, the cost in rows (4.5) and the measured numbers;
+  - the output budget with the rule, its three promises and the table of waits in 4.3; OD-26, OD-27, OD-29 and OD-33 with the numbers of section 9; **that one very large Task may pass the 512 KB of a window once, as OD-29 allows**; that Tasks get less room beside more than 50 changing agents;
+  - which marks are dropped, and whose delay follows a refused send;
+  - the second read of agents and Tasks after every connection, the five-page limit, the page after an unlink ("Try again" cannot help, sign in the ordinary way), the audit rows in 5.1, and the reader's own Claim and Takeover without names;
+  - a correction of the B4a-2 sentence. The first observation of "Update visibility review" is closed by V1. In "The same fault elsewhere", the row about the stream backlog says that "the live step must deal with it": the pump does not use those queries.
 - **For later slices, in the notes**
   - Part 4: the CLI must read the list of agents over HTTP.
   - B4a-5: the Hosts page fails on a linked Channel that has a Host.
+  - B4a-6: until `m1_agent_executions` is pruned, every window reads one row for each agent that ever registered.
   - On a linked Channel the menu entry "Share raw turns" cannot be switched back, because the Dashboard does not learn the mode. That is so today.
-- **STATUS and OVERSEER:** this slice, and the limits in section 1. STATUS, open decision 14, is closed by OD-29, OD-30 and OD-32.
-- **DECISIONS:** nothing to add; OD-29 and OD-33 are recorded.
+- **STATUS and OVERSEER:** this slice, and the limits in section 1. STATUS, open decision 14, is closed by OD-29, OD-30 and OD-32. STATUS, open decision 2, gets the reads behind hidden Events at every reconnect (4.5).
+- **DECISIONS:** only Pranay's answer to question 11, once given; OD-29 and OD-33 are recorded.
 
 ---
 
@@ -864,14 +982,16 @@ Each build is one commit, with its own mutations, gate and review.
 
 **`npm run linked-demo -- --check`** does the same without a browser: opens Bob's stream, posts as Alice, checks that the Update arrives with a Person ID, removes Bob, checks 4403, a 404 on return and a 404 from the probe, and exits. The builder runs it and keeps the log.
 
-**Steps for Pranay** (Chrome or Firefox; I expect Safari to refuse the `Secure` cookie on `http://localhost`)
+**Steps for Pranay** (Chrome or Firefox; I expect Safari to refuse the `Secure` cookie on `http://localhost`). They work **without** the link of question 11.
 1. In a terminal: `cd ~/code/switchboard-p3/worker && npm run linked-demo`. Wait for "Ready".
-2. Window A: open `http://localhost:8799/#/org`, press "Sign in with GitHub", choose **alice**. Open the Organization, then the Workspace, then the link to `demo/linked`.
-3. Window B, a private window or another browser: open the same address, `http://localhost:8799/#/org`, sign in as **bob**, and follow the same way to `demo/linked`.
+2. Window A: open `http://localhost:8799/#/org`, press "Sign in with GitHub", choose **alice**. Then type `http://localhost:8799/demo/linked` in the address bar of the same tab.
+3. Window B, a private window or another browser: open `http://localhost:8799/#/org`, sign in as **bob**, then type `http://localhost:8799/demo/linked`.
 4. In A, open Activity and post an Update. It appears in both without a reload. A shows `alice`. B shows `Person …`, because a viewer may not see member names. Neither top bar lists the other person.
-5. In A, open `http://localhost:8799/#/org` again, go to the Workspace page and remove Bob. Follow the link back and post another Update.
+5. In A, open `http://localhost:8799/#/org` again, go to the Workspace page and remove Bob. Type `http://localhost:8799/demo/linked` again and post another Update.
 6. B gets nothing more, and within about ten seconds its page is empty and says that access is gone.
 7. Ctrl-C in the terminal. Nothing is left.
+
+**With the link** (build 4b), steps 2, 3 and 5 change: instead of typing the Channel's address, open the Organization, then the Workspace, then the link to `demo/linked`.
 
 No agent appears in this walkthrough: agents come with `switchboard run` in part 4. Tests cover agent and presence frames.
 
@@ -880,42 +1000,46 @@ No agent appears in this walkthrough: agents come with `switchboard run` in part
 ## 12. Not verified
 
 - Everything here comes from reading. In particular: the flush's real time, the size of the attachment with `managedStream`, and whether every Dashboard view renders a managed agent.
+- **The reader's contract in 4.3 is that of a plan.** Half C is being revised and does not exist as code. That one reader needs at most two windows to get past hidden rows follows from its first version.
+- **The rows in 4.5 are calculated,** from the code of `a79f89b`, half B's measurements and half C's first plan. How often a real linked Channel has thousands of hidden Events after the newest visible one, I do not know.
 - **The rule of 4.3 is proven by hand, and U1 to U3 were not run.** The number of states, 84,501, is calculated by hand too. How long the tests take over all states and sizes is unknown; if they come near the test's time limit, use fewer pairs of sizes, not a longer limit.
 - **The figures in 4.3 are calculated, not measured.** The size of an `agent` frame comes from the ID formats in the code (L16b checks it). How long real Issue texts are, and how often many change at once, I do not know. That GitHub limits an Issue's text to 65,536 characters is general knowledge; with its Steps such a Task can be a few hundred KB. I did not check the platform's own limit for one sent message. If it refuses one, that Task is tried again at most every 5 s until the connection closes, and the Tasks behind it wait.
 - That managed heartbeats have no rate limit: I found none in the Worker's code. I did not look at the platform's settings in front of it.
 - That no other existing assertion changes. The full worker run in build 2a decides. Many stream tests compare the whole attachment before and after a frame; a cursor that moves in between would show there.
 - That the clocks of a Channel and its Organization differ only by milliseconds in production. The 5 s bound of 4.3 is a safe guess.
-- That 3A, once finished, still returns an admitted run whose range is empty. M1-P3-108 does; its security review is not done yet. F8 checks it.
+- That 3A, once finished, still returns an admitted run whose range is empty. It does at `a79f89b`; its security review is not done yet. F8 checks it.
 - That a grant which runs out raises no revision, on which one case of L23 rests. I found no code that raises one, but did not search for every path.
 - That `stream.event` and `stream.backlog` answer in V1 with only the Task list replaced, as they do in `managed-query-policy.test.ts`.
 - That `GET /api/agents` always ends within about 2 s. Its deadline says so; the last checks before release may add a little.
 - How large the Task list is in practice. It is now read after every reconnect and carries every text.
+- **That the login in the reader's session equals the one in their profile.** The session keeps the login of its sign-in; the profile has that of the latest one. After a rename on GitHub and a new sign-in elsewhere they can differ, and "Take over" for oneself is then refused with 400 until the reader signs in again.
 - That `wrangler dev` starts with exactly these options and that small environment, and that the seeding calls succeed in this order. The wrangler lines were read for the second version and not again.
 - That a refused upgrade reaches the browser as a close without an open, and a push during admission as an open followed by a close. That is how browsers behave as far as I know; D7 and D15 use a stand-in for the socket, and step 6 of the walkthrough shows the first case for real.
 - Cookie behaviour of Chrome, Firefox and Safari on `http://localhost`: general knowledge.
 - Whether production delivers queued bytes after a 4403 close.
 - Lease renewal cost and a per-user stream limit stay open (STATUS, decision 2), to be settled before any deployment.
-- For this version I read again, at `28bebed`: the frame, send, renewal and broadcast parts of `channel.ts`, `stream-lease.ts`, `tasks.ts`, `managed-update-sources.ts`, `managed-running-authors.ts`, `#admittedRuns` and `#admittedAuthors`, `store.tsx`, and `snapshot` and `subscribe` in `http.ts`. Other line numbers are from the fifth version.
-- The read-only guard blocked a few of my commands over the earlier versions, none this time. No secret file was read.
+- **For this version I read, at `a79f89b`:** `managed-history.ts`, `managed-update-sources.ts` and `managed-running-authors.ts` in full; the loop of windows in `managed-query.ts`; `#admittedRuns` and `#admittedAuthors`; the renewal, admission, frame, send, insert, broadcast and Takeover parts of `channel.ts`; `takeover.tsx`, `claim.tsx` and the Takeover in `palette.tsx`. I checked the line numbers of the named methods in `channel.ts` and `organization.ts`. No Dashboard, CLI or shared file changed since `4ec78e6`, nor any of the test files in section 8, so their line numbers from earlier versions still stand; I read only a few of them again.
+- The read-only guard blocked two of my commands this time, a recursive search and one with command substitution. I used other commands. No secret file was read.
 
 ---
 
-## 13. Answers to the critic's findings
+## 13. Answers to findings
 
-### This round (fifth critic: REVISE; then OD-33)
+### This round (after the sixth critic: READY, but read before half B)
 
-- **1. The second share, blocking: accepted.** One function, `fits`, asked at every send; a proof for every order; U1 to U3 visit every reachable state; L21 has the new case; mutations 91 to 99. The proposed conditions on messages are right; the bytes had a gap of the same kind, which B2 closes (4.3).
-- **The accepted delays stay.** All figures told to Pranay come out of the new rule unchanged (U3).
-- **2. Marks that can never be sent: accepted.** They are dropped, and marks that only wait set the timer (4.3; L23, mutations 100 to 103).
-- **3. Tasks after every reconnect: accepted.** Read with the agents' timer; the numbers of reads are corrected (4.5, 5.4; D14, mutation 104).
-- **4. Section 9 against 4.3: corrected.** OD-29's times hold beside at most 50 changing agents in each 10 s. The true limit is in section 1, and Pranay should be told, because the words of OD-29 do not mention it.
-- **5. Mutations that could survive: accepted.** L3, L8 and L12 are sharper. A socket whose lease is newer than the answer is skipped (4.3, step 5; mutation 105). That skip would have hidden mutation 15 as it was worded, so 15 now leaves out both comparisons.
-- **6. "The first Task of a window": accepted** (4.3).
-- **Added while proving the rule:** a window never changes in the middle of a flush (4.3, step 1; L22, mutation 99). Otherwise waiting Tasks could take room at the start of a window before the agents, and the last of 500 agents could come later than 50 s.
-- **Said more plainly, not new:** Tasks go strictly in the order of their marks (4.3).
+- **1. The cursor and half B: accepted, a real fault.** The cursor now has three cases for each socket, against half C's contract (4.3, "Reading the Events after a cursor" and step 7; K3a to K3f, K5; mutations 106 to 113).
+- **1, what else counts rows: checked.** Backlog and `reload` count only visible Events; the 1,000 counts rows returned; caught-up sockets share one group; a renewal wakes nobody behind hidden Events; cost in 4.5.
+- **1, two faults found while checking.** With a new reader in each flush, very many hidden Events would be walked 10,000 at a time and never searched by index, so an empty window is followed by a second one in the same flush (K3d, mutation 114). With an index still to be built, a busy socket would never count as caught up and get a needless `reload` (K2, mutation 115).
+- **1, one correction:** `max(seq)` read after the window in the same turn cannot be seen by a test; the mutation reads it after the answer (7.2).
+- **2. Test notes: all taken over.** D14, P2 (two), L18, F1, L22 with mutation 116, and the delay of a refused send (4.4, L12, mutation 117).
+- **3. 200 Tasks above 48 KB: added** to section 1.
+- **4. "Take over, for me": accepted.** Without the login it is not offered, with the reason, in the dialog and in the palette, which had the same fault (5.1; D16, mutations 118 to 120). No access choice, so no question.
+- **5. The link: marked as waiting for question 11** and moved into build 4b. The demo's steps now work without it (9, 10, 11).
+- **6. Line numbers: all belong to `a79f89b`.** What half C moves is found by name.
 
 ### Earlier rounds
 
+- **Fifth critic, and OD-33:** one rule `fits` at every send with a proof for every order, dropped marks, Tasks read after every reconnect, sharper L3, L8 and L12, a socket whose lease is newer than the answer, windows that never change in the middle of a flush (4.3, 4.5, 5.4).
 - **Fourth critic:** later changes of an agent under the slow marks' limit, a rest that holds back Events only, the timer after the first connection and after a `reload`, the figures of section 9 (c), line numbers and two test names, OD-29 and OD-30 (4.3, 5.4, 8, 9).
 - **Third critic:** room kept for changed agents, Tasks' lag put to Pranay, five pages of an Agent's own history, refused sockets left out of renewals, V1, the page after an unlink, the dependency on 3A (4.2, 4.3, 5.3, 5.4).
 - **Second critic:** only the reader in `persons`, a budget of its own for Events, the probe after a refused read, the link only with the right to read, the wait for a row ahead of the clock, bad rows hidden before asking, the reclaimed socket, the unknown proxy mode (4.3, 5.1, 5.3, 5.5).
