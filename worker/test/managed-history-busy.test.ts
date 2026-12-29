@@ -717,35 +717,41 @@ interface Kind {
   stamp?: { workspace?: string; kind?: string; author: string };
   count?: number;
 }
-/** Stores `count` equal Events, `name` or `name-0` and so on, with the columns that `insert` always writes. */
-const put = (f: Fixture, name: string, { type = "update", agent, person, task, to, at = 0, stamp, count = 1 }: Kind) =>
+/**
+ * Stores these in turn, all in one call into the Channel: for each, `count` equal Events, `name` or `name-0`
+ * and so on, with the columns that `insert` always writes.
+ */
+const putAll = (f: Fixture, list: readonly (readonly [name: string, kind: Kind])[]) =>
   insideFrames(f, (_object, { storage: { sql } }) => {
-    const actor = agent ? { kind: "agent", agentId: agent } : person ? { kind: "person", person } : { kind: "relay" };
-    const before = sql.exec<{ seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM events").one().seq;
-    sql.exec(
-      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?)
-       INSERT INTO events (id,at,type,actor,task,payload,actor_kind,actor_id)
-       SELECT ${count === 1 ? "?" : "? || '-' || i"},?,?,?,?,?,?,? FROM n`,
-      count,
-      name,
-      typeof at === "string" ? at : new Date(Date.now() + at).toISOString(),
-      type,
-      JSON.stringify(actor),
-      task ?? null,
-      JSON.stringify({ text: "words", presence: "live", ...(to ? { to } : {}) }),
-      actor.kind,
-      agent ?? person ?? null,
-    );
-    if (!stamp) return;
-    new ManagedUpdateSources(sql);
-    sql.exec(
-      "INSERT INTO managed_update_sources SELECT id,?,?,? FROM events WHERE seq > ?",
-      stamp.workspace ?? f.workspaceId,
-      stamp.kind ?? "execution",
-      stamp.author,
-      before,
-    );
+    for (const [name, { type = "update", agent, person, task, to, at = 0, stamp, count = 1 }] of list) {
+      const actor = agent ? { kind: "agent", agentId: agent } : person ? { kind: "person", person } : { kind: "relay" };
+      const before = sql.exec<{ seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM events").one().seq;
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?)
+         INSERT INTO events (id,at,type,actor,task,payload,actor_kind,actor_id)
+         SELECT ${count === 1 ? "?" : "? || '-' || i"},?,?,?,?,?,?,? FROM n`,
+        count,
+        name,
+        typeof at === "string" ? at : new Date(Date.now() + at).toISOString(),
+        type,
+        JSON.stringify(actor),
+        task ?? null,
+        JSON.stringify({ text: "words", presence: "live", ...(to ? { to } : {}) }),
+        actor.kind,
+        agent ?? person ?? null,
+      );
+      if (!stamp) continue;
+      new ManagedUpdateSources(sql);
+      sql.exec(
+        "INSERT INTO managed_update_sources SELECT id,?,?,? FROM events WHERE seq > ?",
+        stamp.workspace ?? f.workspaceId,
+        stamp.kind ?? "execution",
+        stamp.author,
+        before,
+      );
+    }
   });
+const put = (f: Fixture, name: string, kind: Kind) => putAll(f, [[name, kind]]);
 const by = (run: Run | undefined): { agent: AgentId; executionId: string } => {
   if (!run) throw new Error("no run");
   return run;
@@ -1011,11 +1017,18 @@ describe("which rows a page shows, whatever else is stored", () => {
     ]);
   });
 
-  it.each([
+  const amounts = [
     ["of every kind", 0],
     // Then the walk of the nearest Events ends before the first of the others, and the search finds them all.
     ["of every kind, and 20,000 more at both ends", 10_000],
-  ])("B18 gives the same bytes with and without hidden rows %s", async (_which, more) => {
+  ] as const;
+  const readers = ["the Person", "the agent"] as const;
+  const halves = ["without a filter", "with `agent=`, `task=` or `type=wake`"] as const;
+  // Each reader and each half of the requests has a case of its own: together they take too long on a busy Mac.
+  const cases = amounts.flatMap(([which, more]) =>
+    readers.flatMap((reader) => halves.map((half) => [which, reader, half, more] as const)),
+  );
+  it.each(cases)("B18 gives the same bytes with and without hidden rows %s: %s, %s", async (_, reader, half, more) => {
     const f = await channel();
     const made = await running(f, [
       { agent: named("one") },
@@ -1061,46 +1074,54 @@ describe("which rows a page shows, whatever else is stored", () => {
       ["the last wake", { agent: one.agent, type: "wake" }],
     ];
     let count = 0;
-    const atOneEnd = async () => {
+    const stored: [string, Kind][] = [];
+    const atOneEnd = () => {
       if (more === 0) return;
-      await put(f, `hidden calls ${count}`, { ...own, type: "tool.call", count: more });
-      await put(f, `hidden wakes ${count}`, { agent: over.agent, task: 7, type: "wake", count: more });
+      stored.push([`hidden calls ${count}`, { ...own, type: "tool.call", count: more }]);
+      stored.push([`hidden wakes ${count}`, { agent: over.agent, task: 7, type: "wake", count: more }]);
       count += 2 * more;
     };
-    await atOneEnd();
+    atOneEnd();
     for (const [name, kind] of visible) {
-      for (const other of hidden) await put(f, `hidden ${count++}`, other);
-      await put(f, name, kind);
+      for (const other of hidden) stored.push([`hidden ${count++}`, other]);
+      stored.push([name, kind]);
     }
-    await atOneEnd();
+    atOneEnd();
+    // A call into the Channel for each of them would take longer than storing them.
+    await putAll(f, stored);
     const all = visible.map(([name]) => name);
     const ofOne = all.filter((name) => !["of an ended run", "a Person's"].includes(name));
-    const queries: [string, string[]][] = [
-      ["source=stored&tail=1000", all],
-      ["source=stored&tail=3", all.slice(-3)],
-      ["source=stored&after=0&limit=3", all.slice(0, 3)],
-      ["source=merged&tail=1000", all],
-      ["after=0", all],
-      ["after=0&limit=3", all.slice(0, 3)],
-      [ofAgent(one.agent), ofOne],
-      [ofAgent(over.agent), ["of an ended run"]],
-      [ofAgent(refused.agent), []],
-      [`${ofAgent(one.agent)}&task=8`, ["another Task's"]],
-      ["source=stored&task=7", all.slice(0, 6)],
-      ["type=wake", ["wake", "a stamped wake", "the last wake"]],
-    ];
+    const requests: Record<(typeof halves)[number], [string, string[]][]> = {
+      "without a filter": [
+        ["source=stored&tail=1000", all],
+        ["source=stored&tail=3", all.slice(-3)],
+        ["source=stored&after=0&limit=3", all.slice(0, 3)],
+        ["source=merged&tail=1000", all],
+        ["after=0", all],
+        ["after=0&limit=3", all.slice(0, 3)],
+      ],
+      "with `agent=`, `task=` or `type=wake`": [
+        [ofAgent(one.agent), ofOne],
+        [ofAgent(over.agent), ["of an ended run"]],
+        [ofAgent(refused.agent), []],
+        [`${ofAgent(one.agent)}&task=8`, ["another Task's"]],
+        ["source=stored&task=7", all.slice(0, 6)],
+        ["type=wake", ["wake", "a stamped wake", "the last wake"]],
+      ],
+    };
+    const queries = requests[half];
+    const token = reader === "the Person" ? f.token : f.credential;
     const read = async () => {
       const bodies: string[] = [];
-      for (const token of [f.token, f.credential])
-        for (const [query] of queries) {
-          const response = await get(f, token, query);
-          expect(response.status, query).toBe(200);
-          bodies.push(await response.text());
-        }
+      for (const [query] of queries) {
+        const response = await get(f, token, query);
+        expect(response.status, query).toBe(200);
+        bodies.push(await response.text());
+      }
       return bodies;
     };
     const busy = await read();
-    for (const [index, [query, expected]] of [...queries, ...queries].entries())
+    for (const [index, [query, expected]] of queries.entries())
       expect(ids(JSON.parse(busy[index] ?? "")), query).toEqual(expected);
     await insideFrames(f, (_object, { storage: { sql } }) => {
       expect(sql.exec("DELETE FROM events WHERE id LIKE 'hidden %'").rowsWritten).toBe(count);
