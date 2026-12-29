@@ -9,6 +9,7 @@ import { LocalMutationPermits } from "../src/policy-permits";
 import { LEASE_RENEW_AHEAD_MS, type LeaseSubject, leaseReplaces, type StreamLease } from "../src/stream-lease";
 import { linkedBinding } from "./managed-helpers";
 import { queryExecutionFixture } from "./managed-query-cases";
+import { pushesLanded } from "./managed-stream-cases";
 
 beforeEach(reset);
 
@@ -48,6 +49,8 @@ async function subscribed() {
     constraints: {},
     expiresAt: Date.now() + 600_000,
   });
+  // A push that lands later closes the sockets these tests accept.
+  await pushesLanded(f);
   return f;
 }
 

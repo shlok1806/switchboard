@@ -55,6 +55,24 @@ export async function command(f: Fixture, c: IdentityCommand) {
   return result;
 }
 
+/**
+ * Waits until the Channel has acknowledged every policy change committed so far. The Organization
+ * pushes each one after its commit has answered, and a push closes every socket the Channel has when
+ * it lands, even one opened under that very revision. So a socket a test means to keep opens after this.
+ * After a second its alarm sends a slow push again: it has no next alarm until that one is over too.
+ */
+export const pushesLanded = (f: Fixture) =>
+  until(
+    "the policy pushes to land",
+    () =>
+      runInDurableObject(
+        f.org,
+        async (_object, state) =>
+          rows(state, "policy_invalidations").length === 0 && (await state.storage.getAlarm()) !== null,
+      ),
+    4000,
+  );
+
 export async function subscribed(): Promise<Fixture> {
   const f = await queryExecutionFixture();
   await command(f, { kind: "identity.policy", actions: SUBSCRIBE });
@@ -78,8 +96,9 @@ export interface Ask {
 export const ask = (f: Fixture, { token, headers = {}, query = "" }: Ask = {}) =>
   nativeFetch(`/r/${f.repo}/api/stream${query}`, token, { headers: { Upgrade: "websocket", ...headers } });
 
-/** An admitted socket as its client sees it. */
+/** An admitted socket as its client sees it. Whatever policy the test set before this has reached the Channel. */
 export async function open(f: Fixture, input: Ask) {
+  await pushesLanded(f);
   const response = await ask(f, input);
   expect(response.status).toBe(101);
   const ws = response.webSocket;
