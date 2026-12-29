@@ -3330,3 +3330,50 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 - A 503 remains possible when more than about 9,000 rows are returned by the SQL and then dropped, for example many rows from earlier runs of resumed agents.
 - The audit log shows lower counts of refusals: one check adds one for each distinct reason, whatever the number of Events or agents, and a hidden author is asked about once in a read (halves A and B).
 - Production times were not measured.
+
+### The live step
+
+Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Until build 2a, nothing is sent live on a linked Channel.
+
+#### Build 1: the Organization's answer for a flush
+
+A "flush" is one round of the sender loop that build 2a adds. Before it sends anything, the Channel will ask the Organization once for all its open sockets. Build 1 is that answer. Nothing calls it yet, so nobody sees a change.
+
+**The question,** `Organization.authorizeStreamFlush` (inventory O23). It names the Workspace, Channel and link generation, 1 to 250 recipients, and up to 1,000 authors and 1,000 runs. A recipient is the subject of its lease, with the kinds it is asked for: `events`, `agents`, `tasks`. Two recipients may be the same subject.
+
+**The answer**
+- **For each recipient,** `null`, or which of the kinds asked for it may be sent and until when: at most 2,000 ms, and never past its session, credential or grant.
+- **`channel.subscribe` comes first.** Without it the recipient is `null`, whatever its other rights. Then `events` needs `channel.history.read`, `channel.update.read` and `agent.view`; `agents` needs `agent.view`; `tasks` needs `task.read`. Each is a fresh `decide()` for that recipient.
+- **The admitted authors and runs,** by the code that answers `history.authors` and `history.runs`. Both lists are empty when no recipient has a right to anything it was asked for.
+- **An admitted run always has an entry,** also when `from` is later than `until`. That means "none of these Events is inside yet", not "refused". Each entry has its own grant's end and says whose run it is.
+- **A refused recipient is given no reason.** The answer holds no token, credential ID or digest.
+
+**One step.** The method never waits, so every answer belongs to one policy revision. It therefore leaves out two checks of a lease renewal:
+- The Identity directory is not asked. That happens only at renewal, at most 5 s apart.
+- Whether an execution's run is still active on the Channel is not asked back. **The Channel must check that itself, before it asks and again at every send.** Build 2a depends on it.
+
+**Refused as a whole,** both with 403, without facts and without an audit row: a malformed question (`invalid_flush`, revision 0), and another generation, Channel or Workspace (`binding_mismatch`).
+
+**Audit.** One denied row for each recipient and kind that was asked for and refused, with the first right that is missing. A recipient without `channel.subscribe` is refused every kind it was asked for, so its row counts each of them. Equal refusals of one subject within a clock minute are one row with a count, as before. If a credential reference no longer holds, the row says `invalid_actor` and names nobody, as a read with such a credential does. A hidden author or run leaves no row.
+
+**What was split so that each rule has one copy**
+- `#readerContext`, out of `channelDecision`: what `decide()` is told about a reader, and how long an answer may hold.
+- `#credentialExecution`, out of `#verifyCredentialReference`: everything after the call to the Channel.
+- `#admittedRuns` also returns each run's grant end and identity. `authorizeChannelRead` still takes the earliest end, and passes neither on.
+- The shape checks of the two lists, out of `validAuthors` and `validRuns`. The plan does not name this one.
+
+**Existing callers behave as before.** All worker tests except the new file were run in two scratch copies, one with the old and one with the new `organization.ts`, each printing every audit row it wrote. Both wrote the same 12,820 rows, 1,173 of them denials, equal in action, reason, operation, kind of actor and policy revision (`1-audit-rows-before.txt` and `1-audit-rows-after.txt`; random IDs are masked).
+
+**Measured,** as the plan asks: 250 recipients, 100 authors and 100 runs, with 1,024 stored runs. On this Mac (M3), over RPC, 20 calls for each case (`1-measure-flush.log`). The plan's limit is 500 ms, so 250 recipients stay. A local time proves nothing about production.
+
+| Recipients | Authors and runs | ms |
+|---|---|---|
+| 250 different agents | 100 and 100 | 18 to 24 |
+| 125 agents, 125 times one Person | 100 and 100 | 11 to 14 |
+| 250 times one Person | 100 and 100 | 3 to 7 |
+| 250 different agents, all refused for a wrong credential generation | 100 and 100 | 4 to 8 |
+| 250 different agents | 1,000 and 1,000 | 35 to 42 |
+
+**Tests.** New `worker/test/managed-stream-flush.test.ts` (21): F1 to F8 of the plan, and that the method answers in one step and never past a grant or credential. F2 compares with the real answers of `history.authors` and `history.runs`. `managed-update-visibility.test.ts` has V1, with the index built and still to be built. **V1 closes the first observation of "Update visibility review".** No existing test case changed.
+
+**Mutations** (`~/code/m1-logs/b4a-4a-3b/mutants.log`, one log each, in a scratch copy beside controls that passed). 64 were run and all are caught by an assertion: the plan's 31 to 36, 79, 80 and 128, and 55 more. **Six of them do not let anybody in,** because `decide()` or `#readerContext` refuses the same reader once more: o4, o5, o7, o8, o11 and o13. The test sees them only because the audit row then gives another reason.

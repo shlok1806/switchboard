@@ -61,7 +61,7 @@ import {
 } from "./registration-reservations";
 import { canonicalSpawnDescriptor, spawnFingerprint } from "./spawn-descriptor";
 import { SPAWN_RESERVATION_TTL_MS, SpawnReservations, type StoredSpawnReservation } from "./spawn-reservations";
-import { type LeaseSubject, leaseSubject, STREAM_ACTION_DENIED, type StreamLease } from "./stream-lease";
+import { ANSWER_MS, type LeaseSubject, leaseSubject, STREAM_ACTION_DENIED, type StreamLease } from "./stream-lease";
 
 const DAY = 86_400_000;
 /** The verified writer of a stored Update, and for an agent the Agent ID that the Event names. */
@@ -85,6 +85,39 @@ export interface RunRange {
   position: number;
   from: number;
   until: number;
+}
+/** Whose run an answer is about. */
+export interface TargetIdentity {
+  principalId: string;
+  executionId: string;
+  ownerPersonId: string;
+}
+/** The most recipients one `authorizeStreamFlush` may ask for, and the most authors and the most runs. */
+export const MAX_FLUSH_RECIPIENTS = 250;
+export const MAX_FLUSH_FACTS = 1000;
+/** What a live stream can carry, and every right its recipient needs for it, beside `channel.subscribe`. */
+const STREAM_KINDS = {
+  events: ["channel.history.read", "channel.update.read", "agent.view"],
+  agents: ["agent.view"],
+  tasks: ["task.read"],
+} as const;
+type StreamKinds = Record<keyof typeof STREAM_KINDS, boolean>;
+export interface StreamFlush {
+  resource: PolicyResource;
+  generation: number;
+  requestId: string;
+  /** Each with the kinds it is asked for. Two may be the same subject: one reader with two tabs. */
+  recipients: ({ subject: LeaseSubject } & StreamKinds)[];
+  authors: UpdateAuthor[];
+  runs: RunEvents[];
+}
+export interface StreamFlushAnswer {
+  /** In the order of the question. `null` may be sent nothing, whatever its other rights. */
+  recipients: (({ deadline: number } & StreamKinds) | null)[];
+  /** The positions of the admitted authors. */
+  authors: number[];
+  /** The admitted runs. Each answer ends with its own grant, and with no other's. */
+  runs: (RunRange & { deadline: number; target: TargetIdentity })[];
 }
 export interface ChannelAuthorization {
   actor: PersonActor | { token: string };
@@ -161,6 +194,38 @@ export interface AuditPosition {
 function text(value: unknown, max = 200): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= max;
 }
+/** `every` skips holes, so a caller that must refuse them passes a copy, which has none. */
+function authorList(list: unknown, least: number, most: number): list is UpdateAuthor[] {
+  return (
+    Array.isArray(list) &&
+    list.length >= least &&
+    list.length <= most &&
+    list.every((author: Partial<Record<string, unknown>> | null | undefined) =>
+      author?.kind === "execution"
+        ? text(author.executionId, 500) && text(author.agentId, 500)
+        : author?.kind === "person" && text(author.personId, 500),
+    )
+  );
+}
+/** Names no agent twice. */
+function runList(value: unknown, least: number, most: number): value is RunEvents[] {
+  if (!Array.isArray(value)) return false;
+  // A copy has no holes, which `every` would skip.
+  const list: (Partial<Record<string, unknown>> | null | undefined)[] = [...value];
+  return (
+    list.length >= least &&
+    list.length <= most &&
+    list.every(
+      (run) =>
+        text(run?.agentId, 500) &&
+        text(run?.executionId, 500) &&
+        Number.isFinite(run?.from) &&
+        Number.isFinite(run?.until) &&
+        (run?.until as number) >= (run?.from as number),
+    ) &&
+    new Set(list.map((run) => run?.agentId)).size === list.length
+  );
+}
 /** Whether this is the one check that may name authors, with a well-formed list of them. */
 function validAuthors({ action, resource, authors }: ChannelAuthorization): boolean {
   return (
@@ -168,41 +233,48 @@ function validAuthors({ action, resource, authors }: ChannelAuthorization): bool
     resource?.operation === "history.authors" &&
     resource.targetId === "authors" &&
     typeof authors?.all === "boolean" &&
-    Array.isArray(authors.list) &&
-    authors.list.length >= 1 &&
-    authors.list.length <= MAX_UPDATE_AUTHORS &&
-    authors.list.every((author: Partial<Record<string, unknown>> | null) =>
-      author?.kind === "execution"
-        ? text(author.executionId, 500) && text(author.agentId, 500)
-        : author?.kind === "person" && text(author.personId, 500),
-    )
+    authorList(authors.list, 1, MAX_UPDATE_AUTHORS)
   );
 }
 /** Whether this is a check that may name the Events of running agents, with a well-formed list of them. */
 function validRuns({ action, resource, targetExecutionId, runs }: ChannelAuthorization): boolean {
-  if (action !== "agent.view" || typeof runs?.all !== "boolean" || !Array.isArray(runs.list)) return false;
-  // A copy has no holes, which `every` would skip.
-  const list: (Partial<Record<string, unknown>> | null | undefined)[] = [...runs.list];
-  if (
-    list.length < 1 ||
-    list.length > MAX_UPDATE_AUTHORS ||
-    !list.every(
-      (run) =>
-        text(run?.agentId, 500) &&
-        text(run?.executionId, 500) &&
-        Number.isFinite(run?.from) &&
-        Number.isFinite(run?.until) &&
-        (run?.until as number) >= (run?.from as number),
-    ) ||
-    new Set(list.map((run) => run?.agentId)).size !== list.length
-  )
+  if (action !== "agent.view" || typeof runs?.all !== "boolean" || !runList(runs.list, 1, MAX_UPDATE_AUTHORS))
     return false;
+  const { list } = runs;
   return resource?.operation === "history.runs"
     ? resource.targetId === "agents"
     : resource?.operation === "history.author" &&
         list.length === 1 &&
         list[0]?.agentId === resource.targetId &&
         list[0]?.executionId === targetExecutionId;
+}
+/** Whether this is a well-formed question about one flush, with nothing but the stream as its resource. */
+function validFlush(input: StreamFlush): boolean {
+  const { resource, recipients, authors } = input ?? {};
+  return (
+    text(input?.requestId, 200) &&
+    !!resource &&
+    typeof resource === "object" &&
+    Object.keys(resource).sort().join() === "channel,id,kind,operation,organizationId,targetId" &&
+    resource.kind === "workspace" &&
+    resource.operation === "stream.flush" &&
+    resource.targetId === "stream" &&
+    [resource.organizationId, resource.id, resource.channel].every((value) => text(value, 500)) &&
+    Array.isArray(recipients) &&
+    recipients.length >= 1 &&
+    recipients.length <= MAX_FLUSH_RECIPIENTS &&
+    // Copies have no holes, which `every` would skip.
+    [...recipients].every(
+      (recipient) =>
+        leaseSubject(recipient?.subject) &&
+        typeof recipient.events === "boolean" &&
+        typeof recipient.agents === "boolean" &&
+        typeof recipient.tasks === "boolean",
+    ) &&
+    Array.isArray(authors) &&
+    authorList([...authors], 0, MAX_FLUSH_FACTS) &&
+    runList(input.runs, 0, MAX_FLUSH_FACTS)
+  );
 }
 function orgRole(value: unknown) {
   return value === "owner" || value === "admin" || value === "member";
@@ -1059,6 +1131,20 @@ export class Organization extends DurableObject<Env> {
     }
     const state = this.load();
     if (!state || state.organization.id !== organizationId) return null;
+    return this.#credentialExecution(state, credentialId, generation, digest);
+  }
+
+  /**
+   * The execution that a credential names, on current authority: every check of
+   * #verifyCredentialReference but the Channel's own word that the run is active there, which needs an
+   * await. A caller that leaves that out must have it from the Channel.
+   */
+  #credentialExecution(
+    state: State,
+    credentialId: string,
+    generation: number,
+    digest?: Uint8Array,
+  ): VerifiedExecution | null {
     const credential = this.identityRow<StoredCredential>("execution_credentials", credentialId);
     if (
       !credential ||
@@ -1397,6 +1483,9 @@ export class Organization extends DurableObject<Env> {
       effectiveActions(state, principal, grant, ceilings.organization, ceilings.workspace, now, target).length > 0
       ? grant
       : undefined;
+  }
+  #identityOf(run: AgentExecution): TargetIdentity {
+    return { principalId: run.principalId, executionId: run.id, ownerPersonId: run.ownerPersonId };
   }
   #ceilings(state: State, workspaceId: string) {
     return {
@@ -2068,7 +2157,7 @@ export class Organization extends DurableObject<Env> {
   ): NativeResult<{
     actor: PersonActor | VerifiedExecution;
     deadline: number;
-    target?: { principalId: string; executionId: string; ownerPersonId: string };
+    target?: TargetIdentity;
   }> {
     const state = this.load();
     const revision = state?.organization.policyRevision ?? 0;
@@ -2077,7 +2166,7 @@ export class Organization extends DurableObject<Env> {
     ): NativeResult<{
       actor: PersonActor | VerifiedExecution;
       deadline: number;
-      target?: { principalId: string; executionId: string; ownerPersonId: string };
+      target?: TargetIdentity;
     }> => ({
       ok: false,
       status: 403,
@@ -2094,55 +2183,20 @@ export class Organization extends DurableObject<Env> {
       !text(input.resource.operation, 500)
     )
       return deny("invalid_permit");
-    const workspace = state.workspaces[input.resource.id];
     if (!this.channelLinked(state, input.resource, input.generation)) return deny("binding_mismatch");
     const actor = verified ?? ("token" in input.actor ? undefined : input.actor);
     if (!actor) return deny("invalid_actor");
-    const now = Date.now();
-    let context: PolicyContext;
-    let deadline = now + maximumLifetime;
-    if (actor.kind === "person" && input.credentialExpiresAt !== undefined) {
-      if (!Number.isFinite(input.credentialExpiresAt)) return deny("credential_expired");
-      deadline = Math.min(deadline, input.credentialExpiresAt);
-    }
-    if (actor.kind === "execution") {
-      const execution = this.identityRow<AgentExecution>("executions", actor.executionId);
-      const principal = this.identityRow<AgentPrincipal>("principals", actor.principalId);
-      const grant = this.grantFor(actor.principalId, actor.workspaceId);
-      const parsed = "token" in input.actor ? parseCredential(input.actor.token) : null;
-      const credentialId = parsed?.credentialId ?? credentialReference;
-      const credential = credentialId
-        ? this.identityRow<StoredCredential>("execution_credentials", credentialId)
-        : null;
-      if (!execution || !principal || !grant || !credential || credential.generation !== execution.credentialGeneration)
-        return deny("execution_scope_denied");
-      const row = this.ctx.storage.sql
-        .exec<{ constraints_body: string }>("SELECT constraints_body FROM executions WHERE id=?", execution.id)
-        .one();
-      deadline = Math.min(deadline, credential.expiresAt, grant.expiresAt);
-      context = {
-        available: true,
-        organizationId: state.organization.id,
-        policyRevision: revision,
-        workspaceActive: workspace?.status === "active",
-        managedPolicy: true,
-        now,
-        verifiedExecution: actor,
-        executionAuthority: {
-          state,
-          execution,
-          principal,
-          grant,
-          credentialExpiresAt: credential.expiresAt,
-          organizationCeiling: this.identityCeiling(state.organization.id),
-          workspacePolicy: this.identityCeiling(actor.workspaceId),
-          constraints: JSON.parse(row.constraints_body) as AgentConstraints,
-        },
-      };
-    } else context = { ...this.context(state, actor, input.resource.id, false, true), managedPolicy: true, now };
+    const parsed = "token" in input.actor ? parseCredential(input.actor.token) : null;
+    const reader = this.#readerContext(state, input.resource.id, actor, maximumLifetime, {
+      credentialId: parsed?.credentialId ?? credentialReference,
+      expiresAt: input.credentialExpiresAt,
+    });
+    if ("refused" in reader) return deny(reader.refused);
+    const { context, now } = reader;
+    let { deadline } = reader;
     if (input.resource.operation?.startsWith("host.") && !this.hostContext(state, input, context))
       return deny("host_authority_unavailable");
-    let targetIdentity: { principalId: string; executionId: string; ownerPersonId: string } | undefined;
+    let targetIdentity: TargetIdentity | undefined;
     if (input.action === "agent.view" && input.resource.targetId !== "agents") {
       const target = this.consentTarget(input.resource.id, input.resource.targetId ?? "", input.resource.channel);
       if (!this.#namesCurrentRun(state, input.resource.id, target, input.targetExecutionId))
@@ -2160,7 +2214,7 @@ export class Organization extends DurableObject<Env> {
       const grant = this.#runGrant(state, input.resource.id, target, now);
       if (!grant) return deny("target_enrollment_required");
       deadline = Math.min(deadline, grant.expiresAt);
-      targetIdentity = { principalId: target.principalId, executionId: target.id, ownerPersonId: target.ownerPersonId };
+      targetIdentity = this.#identityOf(target);
     }
     const isControlEffect =
       input.resource.operation === "terminal.input" ||
@@ -2253,6 +2307,61 @@ export class Organization extends DurableObject<Env> {
       value: { actor, deadline, ...(targetIdentity ? { target: targetIdentity } : {}) },
       policyRevision: revision,
     };
+  }
+
+  /**
+   * What decide() is told about a reader of this Workspace, from current rows, and until when an answer
+   * may hold: at most `maximumLifetime`, and never past the reader's own credential, session or grant.
+   * `credential` names the reader's credential, or says when a Person's session ends.
+   */
+  #readerContext(
+    state: State,
+    workspaceId: string,
+    actor: PersonActor | VerifiedExecution,
+    maximumLifetime: number,
+    credential: { credentialId?: string; expiresAt?: number },
+  ): { context: PolicyContext; deadline: number; now: number } | { refused: string } {
+    const now = Date.now();
+    let context: PolicyContext;
+    let deadline = now + maximumLifetime;
+    if (actor.kind === "person" && credential.expiresAt !== undefined) {
+      if (!Number.isFinite(credential.expiresAt)) return { refused: "credential_expired" };
+      deadline = Math.min(deadline, credential.expiresAt);
+    }
+    if (actor.kind === "execution") {
+      const execution = this.identityRow<AgentExecution>("executions", actor.executionId);
+      const principal = this.identityRow<AgentPrincipal>("principals", actor.principalId);
+      const grant = this.grantFor(actor.principalId, actor.workspaceId);
+      const stored = credential.credentialId
+        ? this.identityRow<StoredCredential>("execution_credentials", credential.credentialId)
+        : null;
+      if (!execution || !principal || !grant || !stored || stored.generation !== execution.credentialGeneration)
+        return { refused: "execution_scope_denied" };
+      const row = this.ctx.storage.sql
+        .exec<{ constraints_body: string }>("SELECT constraints_body FROM executions WHERE id=?", execution.id)
+        .one();
+      deadline = Math.min(deadline, stored.expiresAt, grant.expiresAt);
+      context = {
+        available: true,
+        organizationId: state.organization.id,
+        policyRevision: state.organization.policyRevision,
+        workspaceActive: state.workspaces[workspaceId]?.status === "active",
+        managedPolicy: true,
+        now,
+        verifiedExecution: actor,
+        executionAuthority: {
+          state,
+          execution,
+          principal,
+          grant,
+          credentialExpiresAt: stored.expiresAt,
+          organizationCeiling: this.identityCeiling(state.organization.id),
+          workspacePolicy: this.identityCeiling(actor.workspaceId),
+          constraints: JSON.parse(row.constraints_body) as AgentConstraints,
+        },
+      };
+    } else context = { ...this.context(state, actor, workspaceId, false, true), managedPolicy: true, now };
+    return { context, deadline, now };
   }
 
   /** Worker/Channel-only mirror scope. Grants no user content read or control authority. */
@@ -2351,13 +2460,18 @@ export class Organization extends DurableObject<Env> {
     if (!result.ok) return result;
     const { policyRevision } = result;
     if (runs) {
-      const { ranges, deadline, refusals } = this.#admittedRuns(input, runs.list);
+      const { admitted, refusals } = this.#admittedRuns(input.resource, runs.list);
       for (const [reason, targetId] of refusals) audit(false, reason, policyRevision, { ...input.resource, targetId });
       const [refusal] = refusals.keys();
       if (runs.all && refusal) return { ok: false as const, status: 403 as const, reason: refusal, policyRevision };
       return {
         ok: true as const,
-        value: { ...result.value, deadline: Math.min(result.value.deadline, deadline), runs: ranges },
+        value: {
+          ...result.value,
+          // One answer for all: it holds no longer than the first of the admitted agents' grants.
+          deadline: Math.min(result.value.deadline, ...admitted.map((run) => run.deadline)),
+          runs: admitted.map(({ position, from, until }): RunRange => ({ position, from, until })),
+        },
         policyRevision,
       };
     }
@@ -2374,17 +2488,15 @@ export class Organization extends DurableObject<Env> {
   /**
    * For each agent whose Events anyone allowed to view agents here may read, the part of its range
    * inside its current run: the rules of channelDecision for one target, for many at once. Call it as
-   * #admittedAuthors is called. The answer holds no longer than the first of the admitted agents'
-   * grants. `refusals` has the first agent for each reason to leave out an agent or a part of a range.
+   * #admittedAuthors is called. An entry ends with its own agent's grant, and names whose run it is.
+   * `refusals` has the first agent for each reason to leave out an agent or a part of a range.
    */
-  #admittedRuns({ resource }: ChannelAuthorization, list: readonly RunEvents[]) {
-    const ranges: RunRange[] = [];
+  #admittedRuns(resource: PolicyResource, list: readonly RunEvents[], state = this.load()) {
+    const admitted: StreamFlushAnswer["runs"] = [];
     const refusals = new Map<string, string>();
     const refuse = (reason: string, agentId: string) => {
       if (!refusals.has(reason)) refusals.set(reason, agentId);
     };
-    let deadline = Number.POSITIVE_INFINITY;
-    const state = this.load();
     const ceilings = state && this.#ceilings(state, resource.id);
     const now = Date.now();
     const latest = this.#latestRuns(
@@ -2405,19 +2517,22 @@ export class Organization extends DurableObject<Env> {
       const start = Number.isFinite(run.startedAt) ? run.startedAt : Number.POSITIVE_INFINITY;
       const range = { position, from: Math.max(from, start), until: Math.min(until, now) };
       if (range.from !== from || range.until !== until) refuse("historical_enrollment_required", agentId);
-      ranges.push(range);
-      deadline = Math.min(deadline, grant.expiresAt);
+      admitted.push({ ...range, deadline: grant.expiresAt, target: this.#identityOf(run) });
     }
-    return { ranges, deadline, refusals };
+    return { admitted, refusals };
   }
 
   /**
    * The positions of the authors whose Updates anyone allowed to read Updates here may read. Call only
-   * in the same synchronous step as the reader's decision, after channelDecision has tied the resource
+   * in the same synchronous step as the reader's decision, after channelLinked has tied the resource
    * to its Channel. How long an answer holds never depends on the author.
    */
-  #admittedAuthors({ resource, targetExecutionId }: ChannelAuthorization, list: readonly UpdateAuthor[]): number[] {
-    const members = this.load()?.workspaceMembers[resource.id] ?? {};
+  #admittedAuthors(
+    { resource, targetExecutionId }: Pick<ChannelAuthorization, "resource" | "targetExecutionId">,
+    list: readonly UpdateAuthor[],
+    state = this.load(),
+  ): number[] {
+    const members = state?.workspaceMembers[resource.id] ?? {};
     const page =
       targetExecutionId === undefined
         ? undefined
@@ -2569,6 +2684,101 @@ export class Organization extends DurableObject<Env> {
         leaseExpiresAt: result.value.deadline,
       } satisfies StreamLease,
     };
+  }
+
+  /**
+   * What may go out on a linked Channel's live streams now: for each recipient the kinds of what it is
+   * asked for that it may be sent, and beside them which of these authors and runs anyone may see. It
+   * grants nothing and names nothing the Channel did not ask about. A refused recipient is `null` or
+   * `false`, without a reason; the reason is in the audit log, once for each kind that was asked for.
+   *
+   * Nothing here waits, so all of it is one policy revision. That leaves out two checks of a renewal:
+   * the Identity directory is asked only there, and whether an execution's run is still active on the
+   * Channel is for the Channel to check, before it asks and at every send.
+   */
+  authorizeStreamFlush(input: StreamFlush): NativeResult<StreamFlushAnswer> {
+    if (!validFlush(input)) return { ok: false, status: 403, reason: "invalid_flush", policyRevision: 0 };
+    const { resource } = input;
+    const state = this.load();
+    const policyRevision = state?.organization.policyRevision ?? 0;
+    if (!state || !this.channelLinked(state, resource, input.generation))
+      return { ok: false, status: 403, reason: "binding_mismatch", policyRevision };
+    const recipients = input.recipients.map((recipient) => this.#streamRecipient(state, input, recipient));
+    // Without a reader who may be sent something, nobody asked about any author or run.
+    const wanted = recipients.some((recipient) => recipient?.events || recipient?.agents || recipient?.tasks);
+    return {
+      ok: true,
+      value: {
+        recipients,
+        authors: wanted ? this.#admittedAuthors({ resource }, input.authors, state) : [],
+        runs: wanted ? this.#admittedRuns(resource, input.runs, state).admitted : [],
+      },
+      policyRevision,
+    };
+  }
+
+  /** One recipient's part of the answer: may it have a stream here at all, and then each kind it is asked for. */
+  #streamRecipient(
+    state: State,
+    { resource, requestId }: StreamFlush,
+    { subject, ...asked }: StreamFlush["recipients"][number],
+  ): StreamFlushAnswer["recipients"][number] {
+    const kinds = (Object.keys(STREAM_KINDS) as (keyof StreamKinds)[]).filter((kind) => asked[kind]);
+    const actor = this.#streamActor(state, resource, subject);
+    const audit = (action: string, reason: string) =>
+      this.audit(actor, action, resource, false, reason, state.organization.policyRevision, requestId);
+    // Without the stream itself, every kind that was asked for is refused.
+    const refuse = (reason: string) => {
+      for (const _ of kinds) audit("channel.subscribe", reason);
+      return null;
+    };
+    if (!actor) return refuse("invalid_actor");
+    const reader = this.#readerContext(
+      state,
+      resource.id,
+      actor,
+      ANSWER_MS,
+      subject.kind === "person" ? { expiresAt: subject.sessionExpiresAt } : { credentialId: subject.credentialId },
+    );
+    if ("refused" in reader) return refuse(reader.refused);
+    if (reader.deadline <= reader.now) return refuse("credential_expired");
+    const decisions = new Map<string, ReturnType<typeof decide>>();
+    /** The first of these rights that the recipient does not have, and why. */
+    const lacks = (...actions: readonly string[]) => {
+      for (const action of actions) {
+        const decision = decisions.get(action) ?? decide(actor, action, resource, reader.context);
+        decisions.set(action, decision);
+        if (decision.decision !== "allow") return { action, reason: decision.reason };
+      }
+      return undefined;
+    };
+    const closed = lacks("channel.subscribe");
+    if (closed) return refuse(closed.reason);
+    const answer = { deadline: reader.deadline, events: false, agents: false, tasks: false };
+    for (const kind of kinds) {
+      const missing = lacks(...STREAM_KINDS[kind]);
+      if (missing) audit(missing.action, missing.reason);
+      else answer[kind] = true;
+    }
+    return answer;
+  }
+
+  /** Whom a lease's subject names now, held to the checks of a renewal that need no await. */
+  #streamActor(
+    state: State,
+    resource: PolicyResource,
+    subject: LeaseSubject,
+  ): PersonActor | VerifiedExecution | undefined {
+    if (subject.kind === "person") {
+      const actor: PersonActor = { kind: "person", personId: subject.personId, githubId: subject.githubId };
+      return validPerson(actor) ? actor : undefined;
+    }
+    const verified = this.#credentialExecution(state, subject.credentialId, subject.credentialGeneration);
+    return verified?.executionId === subject.executionId &&
+      // A renewal asks the Channel of this run. Here that is the Channel asking, so it must be the same one.
+      this.identityRow<AgentExecution>("executions", verified.executionId)?.legacyChannel === resource.channel
+      ? verified
+      : undefined;
   }
 
   /** Managed configuration RPC: only a freshly verified native repo-admin + WM may use it.

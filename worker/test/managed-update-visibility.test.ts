@@ -4,6 +4,7 @@ import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentId, agentIdFor, type ChannelEvent } from "../../shared/src/index";
 import type { IdentityCommand, OrganizationCommand, PersonActor } from "../../shared/src/m1";
+import { HISTORY_INDEXES, type HistoryIndex } from "../src/channel";
 import { runManagedQuery } from "../src/managed-query";
 import { createManagedQuery } from "../src/managed-query-registry";
 import { managedSummary } from "../src/managed-summary";
@@ -278,6 +279,14 @@ const cloneExecution = (f: Fixture, part: Record<string, unknown>) =>
     const id = `${f.organizationId}:${crypto.randomUUID()}`;
     sql.exec("INSERT INTO executions VALUES(?,?,?)", id, JSON.stringify({ ...body, ...part, id }), "{}");
     return id;
+  });
+
+/** Leaves these history indexes still to be built, as `without` does in managed-history-busy.test.ts. */
+const pending = (f: Fixture, names: HistoryIndex[]) =>
+  insideFrames(f, (object, { storage: { sql } }) => {
+    for (const name of names) sql.exec(`DROP INDEX ${name}`);
+    const built = new Set(HISTORY_INDEXES.map(({ name }) => name).filter((name) => !names.includes(name)));
+    Object.assign(object, { historyIndexes: { built, tooLarge: new Set() } });
   });
 
 /** Stands between the Channel and the Organization: runs `before` ahead of each authority check. */
@@ -1054,6 +1063,49 @@ describe("the stamp, and failure", () => {
     expect(response.status).toBe(404);
     expect(await denials()).toEqual([...before, { reason: "author_hidden", count: 1 }]);
   });
+});
+
+describe("the prepared queries that read the history", () => {
+  // While an index is still to be built the Channel's SQL hides nothing, so the comparison of Workspaces is
+  // the only thing that hides the wrong stamp. The agent it names is running: without a stamp it would show.
+  it.each<[string, HistoryIndex[]]>([
+    ["built", []],
+    ["still to be built", ["events_said"]],
+  ])(
+    "V1 `prepareManagedQuery` hides an author who is gone for good and a stamp from another Workspace, with the index %s",
+    async (_index, names) => {
+      const f = await queryExecutionFixture();
+      const gone = await run(f, { session: "gone" });
+      await post(f, f.token, { text: "a Person's" });
+      await post(f, f.credential, { text: "a running agent's" });
+      await post(f, gone.token, { text: "by an agent revoked for good" });
+      const workspace = `${f.organizationId}:${crypto.randomUUID()}`;
+      await store(f, {
+        text: "stamped in another Workspace",
+        stamp: { workspace, kind: "execution", author: f.executionId },
+      });
+      await revokeForGood(f, gone);
+      await pending(f, names);
+      const tasks = { list: async () => ({ ok: true, value: [] }) };
+      await insideFrames(f, (object) => void Object.assign(object, { tasks }));
+      for (const id of ["connector.channel", "stream.event", "stream.backlog"] as const) {
+        const response = await f.channel.prepareManagedQuery(f.repo, {
+          id,
+          actor: { token: f.credential },
+          generation: 1,
+        });
+        expect(response.status, id).toBe(200);
+        const said = updates(await response.json<Page>());
+        expect(
+          said.map((event) => [event.actor, event.payload]),
+          id,
+        ).toEqual([
+          [{ kind: "person", personId: f.actor.personId }, { text: "a Person's" }],
+          [{ kind: "agent", agentId: f.targetId }, { text: "a running agent's" }],
+        ]);
+      }
+    },
+  );
 });
 
 describe("which Task an Update is about", () => {
