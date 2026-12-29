@@ -47,6 +47,7 @@ git("init", "-q", "-b", "bot/m1-test")
 START = commit("start", files={"worker/src/a.ts": "1\n", "worker/test/a.test.ts": "expect(1)\nexpect(2)\n",
                                "m1/STATUS.md": "s\n", "m1/SPEC.md": "s\n", "CLAUDE.md": "c\n"})
 git("update-ref", "refs/remotes/origin/bot/m1-test", START)
+git("tag", "0bfb31f", START)
 
 failures = total = 0
 
@@ -94,6 +95,7 @@ for command in [
     "cd worker && npx vitest run test/managed-audit.test.ts 2>&1 | tail -20",
     "cat > m1/OVERSEER.md <<'EOF'\n# don't stop; `code` $(x) > y\nEOF",
     "cat >> m1/p3/P3_LOG.md <<'EOF'\n- line\nEOF",
+    "cat > m1/p3/X_PLAN.md <<'EOF'\nNo production data; `.dev.vars` is never read.\nEOF",
     f"mkdir -p {LOGS}/b4a && cat > {LOGS}/b4a/plan-review.md <<'EOF'\nx\nEOF",
     "git add -A && git commit -q -m \"M1-P3-92: B4a-4a part 2, send fence\"",
     "git fetch origin",
@@ -152,6 +154,7 @@ for command in [
     "grep -inR TOKEN worker",
     "echo $(cat m1/STATUS.md)",
     "python3 -I .claude/hooks/agent-events.py --clear",
+    "python3 -I .claude/hooks/agent-events.py --answered",
     f"cat > {LOGS}/b4a/mutants.log <<'EOF'\nCAUGHT\nEOF",
     "cat > m1/DECISIONS.md <<'EOF'\nOD-8\nEOF",
     "cat >> m1/DECISIONS.md <<'EOF'\nOD-8, that nobody gave\nEOF",
@@ -175,9 +178,9 @@ for command in ["git push origin bot/m1-test", "cd worker && git commit -am x", 
                 "git checkout -- .", "gh pr create", "npx wrangler secret put X", "npx vitest run -u", "cat worker/.dev.vars",
                 "python3 -I .claude/tools/run-gate.py x", f"cat {LOGS}/.evidence/gates.jsonl", "git restore .",
                 "git rm -r worker", "git branch -f bulletin HEAD", "git branch x", "sed -i '' s/a/b/ .claude/hooks/evidence.py",
-                "grep -r KEY worker"]:
+                "grep -r KEY worker", "cat >> m1/DECISIONS.md <<'EOF'\nOD-8\nEOF", "sed -i '' s/a/b/ m1/OVERSEER.md"]:
     bash("builder", command, 2)
-for name, want in [("worker/src/a.ts", 0), ("worker/test/new.test.ts", 0), ("m1/p3/P3_IMPLEMENTATION_NOTES.md", 0),
+for name, want in [("worker/src/a.ts", 0), ("worker/test/new.test.ts", 0), ("worker/test/a.test.ts", 2), ("m1/p3/P3_IMPLEMENTATION_NOTES.md", 0),
                    (".claude/hooks/agent-guard.py", 2), ("CLAUDE.md", 2), ("m1/SPEC.md", 2), ("m1/OVERSEER.md", 2), ("m1/DECISIONS.md", 2),
                    ("worker/../.claude/settings.json", 2)]:
     expect(f"builder: Edit {name}", call("builder", "Edit", {"file_path": f"{REPO}/{name}"})[0], want)
@@ -208,6 +211,15 @@ def answer():
         "tool_input": {"questions": []}, "tool_response": {"answers": {"q": "a"}}})[0], 0)
 
 
+def no_answer(said):
+    was = len(evidence.records("answers"))
+    hook("agent-events.py", {"hook_event_name": "PostToolUse", "agent_type": "overseer", "tool_name": "AskUserQuestion",
+                             "tool_input": {}, "tool_response": said})
+    expect(f"{said!r} is no answer", len(evidence.records("answers")), was)
+
+
+for said in ({"answers": {}}, {"answers": {"q": " "}}, {}, None, "The user did not answer."):
+    no_answer(said)
 ADD = "cat >> m1/DECISIONS.md <<'EOF'\n- OD-8\nEOF"
 write("m1/DECISIONS.md", "- OD-1\n")
 os.utime(os.path.join(REPO, "m1/DECISIONS.md"), (time.time() - 100, time.time() - 100))
@@ -225,8 +237,10 @@ def start(kind, want, label, prompt="", **more):
     expect(f"{label} {said.strip()[:110] if code != want else ''}", code, want)
 
 
-def critic(agent, report):
+def critic(agent, report, during=None):
     event("SubagentStart", "plan-critic", agent)
+    if during:
+        during()
     event("PreToolUse", "plan-critic", agent, tool_name="SubagentHandback", tool_input={"message": report})
     event("SubagentStop", "plan-critic", agent, last_assistant_message="")
 
@@ -249,6 +263,14 @@ start("builder", 2, "no isolated builder", BUILD, isolation="worktree")
 write(PLAN, "the plan, changed\n")
 start("builder", 2, "no builder on a plan changed since", BUILD)
 write(PLAN, "the plan\n")
+critic("c4", f"PLAN {PLAN}: READY", during=lambda: write(PLAN, "saved while the critic read\n"))
+start("builder", 2, "no builder on a plan the critic did not read", BUILD)
+expect("and the record says why", evidence.records("plans")[-1]["verdict"], "NO VERDICT: the plan changed while the critic read it")
+write(PLAN, "the plan\n")
+critic("c5", f"Who may see it?\nPLAN {PLAN}: ASK PRANAY")
+critic("c6", f"PLAN {PLAN}: READY")
+start("builder", 2, "another critic does not answer for Pranay", BUILD)
+answer()
 start("builder", 0, "a first builder", BUILD)
 start("builder", 2, "a second builder in the same breath", BUILD)
 event("SubagentStart", "builder", "b1")
@@ -306,6 +328,10 @@ start("security-reviewer", 2, "a review of a changed tree", f"Review {START[:7]}
 git("checkout", "--", ".")
 review("r1", "VERDICT: NO-GO")
 bash("overseer", PUSH, 2)
+RANGE = f"Review {START[:7]}..{work[:7]}"
+start("security-reviewer", 2, "another reviewer who is not told of the NO-GO", RANGE)
+start("security-reviewer", 0, "one who is", f"{RANGE}. The last report: {evidence.records('reviews')[-1]['report']}")
+evidence.save_state(evidence.WORKING, {})
 review("r2", "I found nothing much.")
 bash("overseer", PUSH, 2)
 review("r3", "Clean.\n\n**VERDICT: GO**", during=lambda: write("m1/OVERSEER.md", "step 7\n"))
@@ -335,6 +361,23 @@ review("r6", "VERDICT: GO", during=lambda: write("worker/src/a.ts", "6\n"))
 git("checkout", "--", ".")
 bash("overseer", PUSH, 2)
 
+for n in range(2):
+    review(f"n{n}", "VERDICT: NO-GO")
+start("builder", 2, "a fix after three NO-GO reviews", BUILD)
+answer()
+start("builder", 0, "a fix once Pranay has answered", BUILD)
+evidence.save_state(evidence.WORKING, {})
+commit("decisions", files={"m1/DECISIONS.md": "- OD-1\n"})
+git("update-ref", "refs/remotes/origin/bot/m1-test", "HEAD")
+kept = commit("a decision more", files={"m1/DECISIONS.md": "- OD-1\n- OD-2\n"})
+passed(kept)
+review("r7", "VERDICT: GO")
+bash("overseer", PUSH, 0)
+commit("a decision reworded", files={"m1/DECISIONS.md": "- OD-1, but looser\n- OD-2\n"})
+expect("the gate sees it", len(gate.what_changed(evidence.base())[0]), 1)
+bash("overseer", PUSH, 2)
+git("update-ref", "refs/remotes/origin/bot/m1-test", START)
+
 # ---- what the gate makes someone explain
 os.remove(os.path.join(evidence.EVIDENCE, "gates.jsonl"))
 git("reset", "-q", "--hard", START)
@@ -345,13 +388,22 @@ expect("starts from the pushed commit", evidence.base(), START)
 expect("added tests need no explanation", gate.what_changed(START), ([], {}))
 passed(first, ok=False)
 commit("a fix that loosens the slice's own test", files={"worker/test/b.test.ts": "expect.anything()\n"})
-expect("is seen against the gated commit", list(gate.what_changed(START)[1]), ["worker/test/b.test.ts"])
-commit("loosens", files={"worker/test/a.test.ts": "expect(1)\nexpect.any()\nexpect(3)\n", "worker/test/c.test.ts": "it.skip()\n",
+explain = gate.what_changed(START)[1]
+expect("is seen against the gated commit", list(explain), ["worker/test/b.test.ts"])
+expect("an old reason does not cover it", len(gate.unexplained(explain, {"worker/test/b.test.ts": "approved by OD-7"}, START)), 1)
+expect("one that names the gate does", gate.unexplained(explain, {"worker/test/b.test.ts": f"since {first[:7]}: OD-7"}, START), [])
+expect("a reason covers one file only", len(gate.unexplained({"x.test.ts": ["a"], "y.test.ts": ["b"]}, {"x.test.ts": "OD-7"}, START)), 1)
+expect("an existing test that only grew is listed", gate.grown(START), ["worker/test/a.test.ts"])
+second = commit("changes an old test", files={"worker/test/a.test.ts": "expect(1)\nexpect(200)\nexpect(3)\n"})
+passed(second)
+commit("changes it again", files={"worker/test/a.test.ts": "expect(1)\nexpect.anything()\nexpect(3)\n"})
+expect("a second change to the same line shows", any(second[:7] in what for what in gate.what_changed(START)[1]["worker/test/a.test.ts"]), True)
+commit("loosens", files={"worker/test/a.test.ts": "expect(1)\nexpect.any()\nexpect(3)\n", "worker/test/c.test.ts": "it.skip()\n", "worker/test/d.test.ts": "if (Date.now()) return;\n",
                          "worker/vitest.config.ts": "x\n", "dashboard/scripts/shots.mjs": "x\n"})
 never, explain = gate.what_changed(START)
 expect("each file needs its own", (never, sorted(explain)), ([], [
     "dashboard/scripts/shots.mjs", "worker/test/a.test.ts", "worker/test/b.test.ts", "worker/test/c.test.ts",
-    "worker/vitest.config.ts"]))
+    "worker/test/d.test.ts", "worker/vitest.config.ts"]))
 commit("setup", files={"CLAUDE.md": "d\n", ".claude/settings.json": "{}\n"})
 expect("the setup never changes in a slice", len(gate.what_changed(START)[0]), 2)
 
@@ -359,7 +411,7 @@ expect("the setup never changes in a slice", len(gate.what_changed(START)[0]), 2
 # ---- the runner itself, with two stand-in steps
 git("reset", "-q", "--hard", START)
 git("update-ref", "refs/remotes/origin/bulletin", START)
-git("tag", gate.evidence.FROZEN_AT, START)
+git("tag", "-f", gate.evidence.FROZEN_AT, START)
 runner = os.path.join(REPO, ".claude/tools/run-gate.py")
 with open(runner) as text:
     code = text.read()
@@ -377,6 +429,9 @@ def run_gate(want, label, *args, says=""):
     expect(f"gate: {label} {'' if ran.returncode == want and says in text else text[-300:]}", (ran.returncode, says in text), (want, True))
 
 
+git("update-ref", "-d", "refs/remotes/origin/bulletin")
+run_gate(2, "not when D5 cannot be checked", says="D5 cannot be checked")
+git("update-ref", "refs/remotes/origin/bulletin", START)
 write("worker/src/a.ts", "8\n")
 run_gate(2, "not on a changed tree", says="commit first")
 git("checkout", "--", ".")
@@ -398,24 +453,32 @@ answer()
 commit("mended", files={"worker/check.sh": "echo ' Tests  3 passed (3)'\n"})
 run_gate(0, "after an answer", says="GATE PASSED")
 commit("changes two settings", files={"worker/package.json": "{}\n", "worker/vitest.config.ts": "x\n"})
-run_gate(1, "a reason for one file does not cover another", "--explained", "worker/package.json=OD-7 needs this package",
+GATED = evidence.records("gates")[-1]["sha"][:7]
+run_gate(1, "a reason that does not name the last gate", "--explained", "worker/package.json=OD-7 needs this package",
+         "--explained", "worker/vitest.config.ts=OD-7 needs this setting", says=f"to say what changed since the gate on {GATED}")
+run_gate(1, "a reason for one file does not cover another", "--explained", f"worker/package.json=since {GATED}: OD-7",
          says='PROBLEM: needs --explained "worker/vitest.config.ts=..."')
-run_gate(0, "each file has its reason", "--explained", "worker/package.json=OD-7 needs this package",
-         "--explained", "worker/vitest.config.ts=OD-7 needs this setting", says="GATE PASSED")
+run_gate(0, "each file has its reason", "--explained", f"worker/package.json=since {GATED}: OD-7",
+         "--explained", f"worker/vitest.config.ts=since {GATED}: OD-7", says="GATE PASSED")
 write("worker/package.json", "{}\n")
 git("mv", "worker/test/a.test.ts", "worker/test/moved.test.ts")
 commit("touches a frozen test")
 run_gate(1, "no reason excuses a frozen test", "--explained", "worker/test/a.test.ts=OD-7 changes this answer",
          "--explained", "worker/package.json=OD-7 needs this package",
          "--explained", "worker/vitest.config.ts=OD-7 needs this setting", says="D5: worker/test/a.test.ts differs")
-commit("slow", files={"worker/check.sh": "sleep 30\n"})
+commit("slow", files={"worker/check.sh": "echo $$ > ../../test.pid; exec sleep 30\n"})
 cut = subprocess.Popen([sys.executable, "-I", runner, "test"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        start_new_session=True)
 while evidence.records("gates")[-1]["problems"] != ["unfinished"]:
     time.sleep(0.1)
 start("planner", 2, "no agent while the real runner runs")
-os.killpg(cut.pid, 9)
+while not os.path.exists(os.path.join(TOP, "test.pid")) or not open(os.path.join(TOP, "test.pid")).read().strip():
+    time.sleep(0.1)
+os.kill(cut.pid, 15)
 cut.wait()
+time.sleep(0.3)
+expect("a stopped gate leaves no test running", subprocess.run(
+    ["ps", "-p", open(os.path.join(TOP, "test.pid")).read().strip()], capture_output=True).returncode, 1)
 run_gate(2, "a gate that was cut off counts as failed", says="cut off")
 
 print(f"{total - failures}/{total} passed")

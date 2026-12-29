@@ -10,6 +10,8 @@ before. Whatever the tests say, it fails when the slice
 - changes the agent setup, CLAUDE.md or m1/SPEC.md (never allowed here), or
 - removes or changes a line of a test, skips one, changes test settings or the screenshot script, or
   leaves fewer tests than the last good gate, unless each such file or step has its own --explained.
+  A reason for something that changed since the last gate on other code names that gate's commit, so
+  that an old reason never covers a new change. Lines added to an existing test are listed, to be read.
 After a failure on the same code, a new run needs --cause: a test that fails once has a cause.
 Once a step has failed three gates of a slice, no gate runs until Pranay has answered a question.
 """
@@ -19,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -33,8 +36,9 @@ ROOT, git, lines = evidence.ROOT, evidence.git, evidence.lines
 SETUP = re.compile(r"^(\.claude/|CLAUDE\.md$|AGENTS\.md$|m1/SPEC\.md$)")
 TEST = re.compile(r"\.test\.|/test/")
 SETTINGS = re.compile(r"(^|/)(vite(st)?\.config\.|tsconfig[^/]*\.json$|biome\.jsonc?$|package(-lock)?\.json$|wrangler\.)|^dashboard/scripts/")
-WEAKER = re.compile(r"\.(skip|only|todo|fails|skipIf|runIf)\b|\b(test|hook)Timeout\b|\bretry\s*:|\bx(it|describe)\(")
+WEAKER = re.compile(r"\.(skip|only|todo|fails|skipIf|runIf)\b|\b(test|hook)Timeout\b|\bretry\s*:|\bx(it|describe)\(|\breturn;")
 SKIPPED = {"worker-vitest": 2}  # the opt-in live tests
+STARTED: list[subprocess.Popen] = []
 
 # Steps run one after the other; the commands of one step run together. The Dashboard's tests wait
 # one second for a view to load, so they run alone: beside another suite they fail on load time. The
@@ -78,11 +82,34 @@ def what_changed(start: str) -> tuple[list[str], dict[str, list[str]]]:
     slice and loosened in a later fix shows up only against those."""
     never, explain = flagged(start)
     for sha in dict.fromkeys(r["sha"] for r in evidence.records("gates") if r.get("base") == start):
+        if git("cat-file", "-e", f"{sha}^{{commit}}") is None:
+            continue
         for name, found in flagged(sha)[1].items():
-            for what in found:
-                if what not in explain.get(name, []):
-                    explain.setdefault(name, []).append(f"{what}, since the gate on {sha[:7]}")
+            explain.setdefault(name, []).extend(f"{what}, since the gate on {sha[:7]}" for what in found)
+    if evidence.lost_decisions(start):
+        never.append("m1/DECISIONS.md lost or changed a line; only Pranay changes a decision")
     return never, explain
+
+
+def unexplained(explain: dict[str, list[str]], reasons: dict[str, str], start: str) -> list[str]:
+    gated = [r["sha"] for r in evidence.records("gates") if r.get("base") == start and not evidence.same_code(r["sha"], "HEAD")]
+    problems = []
+    for name, found in explain.items():
+        unnamed = [sha[:7] for sha in gated[-1:] if any(w.endswith(f"since the gate on {sha[:7]}") for w in found)
+                   and sha[:7] not in reasons.get(name, "")]
+        if name not in reasons:
+            problems.append(f"needs --explained \"{name}=...\": {'; '.join(found)}")
+        elif unnamed:
+            problems.append(f"needs --explained \"{name}=...\" to say what changed since the gate on "
+                            f"{', '.join(unnamed)}: {'; '.join(found)}")
+    return problems
+
+
+def grown(start: str) -> list[str]:
+    """Tests from before the slice that only gained lines: allowed, and worth reading."""
+    old = set(lines("ls-tree", "-r", "--name-only", start))
+    return [name for added, removed, name in (e.split("\t") for e in lines("diff", "--numstat", "--no-renames", start, "HEAD"))
+            if TEST.search(name) and name in old and removed == "0"]
 
 
 def failures(start: str) -> dict[str, list[float]]:
@@ -124,6 +151,8 @@ def main() -> int:
         ask.error("the gate runs on a `bot/m1-*` branch")
     if evidence.dirty():
         ask.error("commit first: the gate vouches for a commit, not for a changed tree")
+    if git("rev-parse", "--verify", "--quiet", "origin/bulletin") is None or not evidence.frozen_tests():
+        ask.error("D5 cannot be checked: run `git fetch origin` first")
     if evidence.gate_running():
         ask.error("a gate is already running in this tree")
     busy = evidence.working("planner", "plan-critic", "builder", "security-reviewer")
@@ -132,11 +161,11 @@ def main() -> int:
                   f"Pranay clears the record with `{evidence.CLEAR}`")
     start = evidence.base()
     before = evidence.latest("gates", sha)
-    unexplained = before and all(p.startswith("needs --explained") for p in before["problems"])
-    if before and not before["ok"] and not unexplained and not given.cause:
+    only_reasons = before and all(p.startswith("needs --explained") for p in before["problems"])
+    if before and not before["ok"] and not only_reasons and not given.cause:
         ask.error(f"this code failed its last gate, or that gate was cut off ({before['logs']}). Find the cause, then "
                   "fix it, or run again with --cause if you have shown that the code is not at fault")
-    answered = max((r["at"] for r in evidence.records("answers")), default=0)
+    answered = evidence.last_answer()
     for name, times in failures(start).items():
         if len(times) >= 3 and answered < times[-1]:
             ask.error(f"{name} has failed {len(times)} gates of this slice. That is a stop: ask Pranay")
@@ -146,9 +175,14 @@ def main() -> int:
               "problems": ["unfinished"], "explained": reasons, "cause": given.cause, "results": {}}
     evidence.append("gates", record)  # stands if this run is cut off
     evidence.save_state(evidence.GATE, {"pid": os.getpid()})
+    for stop in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(stop, lambda *_: sys.exit(1))
     try:
         return run(record, reasons)
     finally:
+        for process in STARTED:  # a gate that is stopped leaves no tests running behind it
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
         evidence.save_state(evidence.GATE, {})
 
 
@@ -156,9 +190,7 @@ def run(record: dict, reasons: dict[str, str]) -> int:
     sha, logs, problems, results = record["sha"], record["logs"], [], {}
     never, explain = what_changed(record["base"])
     problems += never
-    for name, found in explain.items():
-        if name not in reasons:
-            problems.append(f"needs --explained \"{name}=...\": {'; '.join(found)}")
+    problems += unexplained(explain, reasons, record["base"])
     frozen = lines("diff", "--name-only", "--no-renames", "origin/bulletin", "HEAD", "--", *evidence.frozen_tests())
     problems += [f"D5: {name} differs from bulletin" for name in frozen]
 
@@ -166,8 +198,9 @@ def run(record: dict, reasons: dict[str, str]) -> int:
         running = []
         for name, folder, command in step:
             out = open(os.path.join(logs, f"{name}.log"), "w")
-            running.append((name, subprocess.Popen(command.split(), cwd=os.path.join(ROOT, folder),
-                                                   stdin=subprocess.DEVNULL, stdout=out, stderr=out), time.time()))
+            STARTED.append(subprocess.Popen(command.split(), cwd=os.path.join(ROOT, folder), stdin=subprocess.DEVNULL,
+                                            stdout=out, stderr=out, start_new_session=True))
+            running.append((name, STARTED[-1], time.time()))
         for name, process, began in running:
             code = process.wait()
             results[name] = {"exit": code, "seconds": round(time.time() - began),
@@ -193,6 +226,8 @@ def run(record: dict, reasons: dict[str, str]) -> int:
     print(f"D5: {len(evidence.frozen_tests())} frozen files, {len(frozen)} differ")
     for name, found in explain.items():
         print(f"changed: {name}: {'; '.join(found)} | explained: {reasons.get(name, 'NO')}")
+    for name in grown(record["base"]):
+        print(f"added to an existing test, read it: {name}")
     for problem in problems:
         print(f"PROBLEM: {problem}")
     for name, times in failures(record["base"]).items():

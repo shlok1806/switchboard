@@ -29,7 +29,10 @@ def git(*args: str) -> str | None:
 
 
 def lines(*args: str) -> list[str]:
-    return [line for line in (git(*args) or "").splitlines() if line]
+    out = git(*args)
+    if out is None:  # an error must not look like "nothing found"
+        raise RuntimeError(f"git {' '.join(args[:4])} failed")
+    return [line for line in out.splitlines() if line]
 
 
 def is_record(name: str) -> bool:
@@ -78,6 +81,19 @@ def latest(kind: str, commit: str) -> dict | None:
     return next((r for r in reversed(records(kind)) if r.get("sha") and same_code(r["sha"], commit)), None)
 
 
+def last_answer() -> float:
+    return max((r["at"] for r in records("answers")), default=0)
+
+
+def refused_reviews(start: str) -> int:
+    """How many reviews of this slice ended in NO-GO since Pranay last answered a question."""
+    return sum(r.get("base") == start and r["verdict"] == "NO-GO" and r["at"] > last_answer() for r in records("reviews"))
+
+
+def lost_decisions(start: str) -> bool:
+    return any(entry.split("\t")[1] != "0" for entry in lines("diff", "--numstat", start, "HEAD", "--", "m1/DECISIONS.md"))
+
+
 def missing(commit: str) -> list[str]:
     """What still has to happen before `commit` may be pushed."""
     gate, review, todo = latest("gates", commit), latest("reviews", commit), []
@@ -102,9 +118,18 @@ def digest(plan: str) -> str | None:
         return None
 
 
+def plans() -> dict[str, str | None]:
+    folder = os.path.join(ROOT, "m1", "p3")
+    names = [f"m1/p3/{n}" for n in (os.listdir(folder) if os.path.isdir(folder) else []) if n.endswith("_PLAN.md")]
+    return {name: digest(name) for name in names}
+
+
 def plan_problem(plan: str) -> str | None:
     """Why a builder may not start on this plan yet."""
-    last = next((r for r in reversed(records("plans")) if r.get("plan") == plan), None)
+    verdicts = [r for r in records("plans") if r.get("plan") == plan]
+    last = verdicts[-1] if verdicts else None
+    if any(r["verdict"] == "ASK PRANAY" and r["at"] > last_answer() for r in verdicts):
+        return f"a plan-critic said to ask Pranay about {plan}, and no answer has been recorded since"
     if not last:
         return f"no plan-critic has finished on {plan}"
     if last["verdict"] != "READY":

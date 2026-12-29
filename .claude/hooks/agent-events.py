@@ -6,7 +6,9 @@ overseer's word for it. It never blocks anything: what it fails to record is mis
 missing stops a push or a build.
 
 If an agent died without its end being recorded, Pranay clears the list of agents at work with
-  python3 -I .claude/hooks/agent-events.py --clear"""
+  python3 -I .claude/hooks/agent-events.py --clear
+If an answer was given but not recorded, Pranay records that there was one with
+  python3 -I .claude/hooks/agent-events.py --answered"""
 
 import importlib.util
 import json
@@ -55,11 +57,13 @@ def finished(kind: str, agent: str, mine: dict, report: str) -> None:
         result = verdict(report)
         if not mine.get("sha") or mine.get("dirty") or evidence.dirty() or not evidence.same_code(mine["sha"], "HEAD"):
             result = "NO VERDICT: code was uncommitted or changed during the review"
-        evidence.append("reviews", {"sha": mine.get("sha"), "verdict": result, "report": path})
+        evidence.append("reviews", {"sha": mine.get("sha"), "base": mine.get("base"), "verdict": result, "report": path})
     else:
         plan, result = plan_verdict(report)
-        evidence.append("plans", {"plan": plan, "verdict": result, "digest": evidence.digest(plan) if plan else None,
-                                  "report": path})
+        read = mine.get("plans", {}).get(plan)
+        if result == "READY" and (not read or read != evidence.digest(plan)):
+            result = "NO VERDICT: the plan changed while the critic read it"
+        evidence.append("plans", {"plan": plan, "verdict": result, "digest": read, "report": path})
 
 
 def main() -> None:
@@ -67,10 +71,18 @@ def main() -> None:
         evidence.save_state(evidence.WORKING, {})
         print("No agent is recorded as working in this tree any more.")
         return
+    if sys.argv[1:] == ["--answered"]:
+        evidence.append("answers", {"asked": None, "answered": "recorded by hand"})
+        print("Recorded that Pranay has answered.")
+        return
     data = json.load(sys.stdin)
     event, kind, agent = data.get("hook_event_name"), data.get("agent_type"), data.get("agent_id")
     if event == "PostToolUse" and data.get("tool_name") == "AskUserQuestion" and kind == "overseer" and not agent:
-        evidence.append("answers", {"asked": data.get("tool_input"), "answered": data.get("tool_response")})
+        said = data.get("tool_response")
+        places = [place.get("answers") for place in (said, data.get("tool_input")) if isinstance(place, dict)]
+        answers = next((a for a in places if a), None)
+        if answers and any(str(a).strip() for a in (answers.values() if isinstance(answers, dict) else answers)):
+            evidence.append("answers", {"asked": data.get("tool_input"), "answered": said})
         return
     if not agent or kind not in ("planner", "plan-critic", "builder", "security-reviewer"):
         return
@@ -80,6 +92,10 @@ def main() -> None:
             everyone.pop(f"asked-{kind}", None)
             everyone[agent] = {"kind": kind, "since": evidence.time.time(), "sha": evidence.git("rev-parse", "HEAD"),
                                "dirty": bool(evidence.dirty())}
+            if kind == "security-reviewer":
+                everyone[agent]["base"] = evidence.base()
+            if kind == "plan-critic":
+                everyone[agent]["plans"] = evidence.plans()
         elif event == "PreToolUse":
             everyone[agent] = {**mine, "report": str(data.get("tool_input", {}).get("message", ""))}
         elif event == "SubagentStop":

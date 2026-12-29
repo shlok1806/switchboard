@@ -160,10 +160,10 @@ def record_file(path: str, append: bool) -> None:
     if path == os.path.join(m1, "DECISIONS.md"):
         if not append:
             refuse("m1/DECISIONS.md holds Pranay's decisions: only add to it, with `cat >> m1/DECISIONS.md <<'EOF'`.")
-        answers = evidence.records("answers")
-        if not answers or answers[-1]["at"] < os.path.getmtime(path):
+        if evidence.last_answer() < (os.path.getmtime(path) if os.path.exists(path) else 1):
             refuse("no answer from Pranay has been recorded since the last decision was added. Ask with "
-                   "AskUserQuestion, also to confirm something they wrote in the chat.")
+                   "AskUserQuestion, also to confirm something they wrote in the chat. If they have answered and this "
+                   "still refuses, Pranay runs `python3 -I .claude/hooks/agent-events.py --answered`.")
         return
     if inside(path, m1) and path.endswith(".md") and path != os.path.join(m1, "SPEC.md"):
         return
@@ -202,6 +202,8 @@ def overseer_git(args: list[str]) -> bool:
                    "from that branch.")
         if evidence.git("status", "--porcelain") != "":
             refuse("commit the slice's records first, and find out where any other uncommitted change comes from.")
+        if evidence.lost_decisions(evidence.base()):
+            refuse("m1/DECISIONS.md lost or changed a line in this slice. Only Pranay changes a decision: ask.")
         todo = evidence.missing("HEAD")
         if todo:
             refuse("not ready to push: " + "; ".join(todo) + ".")
@@ -265,6 +267,9 @@ def overseer_agent(given: dict) -> None:
         problem = evidence.plan_problem(plans[0])
         if problem:
             refuse(f"{problem}. Only an approved plan is built.")
+        refused = evidence.refused_reviews(evidence.base())
+        if refused >= 3:
+            refuse(f"{refused} security reviews of this slice ended in NO-GO. That is a stop: ask Pranay.")
     if kind == "security-reviewer":
         if evidence.working("builder", "security-reviewer"):
             refuse(f"a builder or another security review is under way. {STUCK}")
@@ -274,6 +279,10 @@ def overseer_agent(given: dict) -> None:
         ranges = re.findall(r"\b([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})\b", prompt)
         if start != head and not any(start.startswith(a) and head.startswith(b) for a, b in ranges):
             refuse(f"a review covers the whole slice: name the range {start[:7]}..{head[:7]} in its prompt.")
+        before = evidence.latest("reviews", "HEAD")
+        if before and before["verdict"] == "NO-GO" and before["report"] not in prompt:
+            refuse(f"the last review of this same code ended in NO-GO. Give the next reviewer its report, "
+                   f"{before['report']}, and your evidence for each finding you reject.")
     if kind in ("builder", "security-reviewer"):
         with evidence.changing(evidence.WORKING) as everyone:  # until its start is recorded
             everyone[f"asked-{kind}"] = {"kind": kind, "since": time.time(), "asked": True}
@@ -291,6 +300,8 @@ def builder_bash(command: str) -> None:
         refuse("the overseer runs the gate and owns its evidence.")
     if re.search(r"(?<!~/)\.claude\b", push.strip_documents(command)):
         refuse("the agent setup is not the builder's. To read it, use Read.")
+    if re.search(r"\b(DECISIONS|OVERSEER)\.md\b", push.strip_documents(command)):
+        refuse("Pranay's decisions and the overseer's record are not the builder's. To read them, use Read.")
     try:
         parsed = list(push.segments(push.strip_documents(command)))
     except ValueError:
@@ -336,8 +347,8 @@ def builder_file(path: str, cwd: str) -> None:
 def guard(data: dict) -> None:
     kind, tool, given = data.get("agent_type"), data.get("tool_name"), data.get("tool_input") or {}
     cwd = data.get("cwd") or ROOT
-    asked = " ".join(str(given.get(k, "")) for k in ("command", "file_path", "path", "glob"))
-    if SECRETS.search(push.strip_documents(asked)):
+    asked = [push.strip_documents(str(given.get("command", "")))]
+    if any(SECRETS.search(text) for text in asked + [str(given.get(k, "")) for k in ("file_path", "path", "glob")]):
         refuse("no agent reads `.dev.vars`.")
     edits = tool in ("Edit", "Write", "NotebookEdit", "MultiEdit")
     if kind == "overseer":

@@ -23,7 +23,9 @@ proven, what is not. Report failures as failures.
    `git fetch origin`. The branch must be `bot/m1-*`. If the tree or the log disagrees with
    OVERSEER.md, find out why before going on. Uncommitted work that OVERSEER.md does not explain may
    be Pranay's or another session's: ask, and do not touch it.
-4. Answered questions first. Then continue at the current step.
+4. If a hook says that an agent is still working and you know it is not, a session died with it. Only
+   Pranay can clear that; the refusal names the command. Ask, and plan meanwhile.
+5. Answered questions first. Then continue at the current step.
 
 Update OVERSEER.md at every change of step, not at the end: every row of "Now", attempts, evidence
 with log paths, open questions, and each decision you made alone with its reason. Read it before you
@@ -52,21 +54,26 @@ rewrite it with `cat > m1/OVERSEER.md <<'EOF'`, so that nothing is lost. A new s
      slice, the reason quotes the owner decision that allows it, or the line of the approved plan that
      quotes one; if there is none, that is a stop. For a test written in this slice, it says what the
      test checked before, what it checks now, and why that is not weaker. Read the diff again each
-     time: an old reason does not cover a new change.
+     time: an old reason does not cover a new change, and the runner wants the commit of the last
+     gate named when the file changed since. It also lists existing tests that only gained lines: read those, a test can be
+     weakened by an addition.
    - `--cause` is only for a failure whose cause you have shown, not guessed, to lie outside the
      code. Never rerun a gate to see whether it passes this time.
-   - After three failed gates on the same step, the runner refuses until Pranay has answered.
+   - After three failed gates on the same step, the runner refuses until Pranay has answered. So does
+     the next builder after three NO-GO reviews of a slice.
 7. **Security review.** A fresh `security-reviewer`, on the whole slice (`<start>..<HEAD>`, as commit IDs)
    and what the slice claims, never your conclusions. Commit nothing while it works. A hook reads its
    last line, `VERDICT: GO` or `VERDICT: NO-GO`. A GO that lists something to fix first is a NO-GO.
 8. **Fix.** Check each finding in the code yourself. Confirmed: a `builder` fixes it, with a test that
-   fails without the fix, in its own commit. Rejected: write down why, with evidence, and tell the next
-   reviewer about the finding and your reason, so that someone other than you judges it.
+   fails without the fix, in its own commit. Rejected: write down why, with evidence, and give the
+   next reviewer the report and your reason, so that someone other than you judges it. Never ask for
+   another review, or another critic, in the hope of a better answer.
 9. **Again:** after any change to code, tests or the inventory, repeat steps 5 to 7 on the new
    commit, with a fresh reviewer over the whole slice. A fix is not done because it was small.
 10. **Close**, following `.claude/skills/finish-slice/SKILL.md` step by step. Pranay has authorised you to do
     that on `bot/m1-*` branches; `/finish-slice` itself stays theirs. The gate runner covers its steps 2
-    and 3, and the builder's `mutants.log` its step 4. Write the records, commit, push this branch
+    and 3, and the builder's `mutants.log` its step 4. Its step 6 is split: inventory rows are the builder's, in step 4,
+    because tests read them. Write the other records, commit, push this branch
     with `git push origin <branch>`, report in a few lines, and take the next slice from the queue.
     Two of its rules read differently for you: where it says to stop if a step fails, the loop above
     and the stops below apply, and after its step 9 the queue continues.
