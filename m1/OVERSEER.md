@@ -130,3 +130,10 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 | 2026-12-29 | 3A: B20 without a filter may read about 11,000 rows, before fewer than 1,000 | The price of the near walk; the test is new in this slice; the indexed part and the walk each keep a bound of their own |
 | 2026-12-30 | 3A: B18 is split into eight cases instead of a longer limit, a `--cause` or another run | No check compares the readers or the requests with each other, and the list of requests is the same. The limit now holds for each case: told to Pranay |
 | 2026-12-30 | 3A: finding L1 is not fixed in this slice | The reviewer said GO and places the fix before a deployment; it shows nobody anything; the choice between the two limits is Pranay's |
+
+## Since the refresh of this file (M1-P3-118)
+
+- 3A is pushed (`3447189`). **3B, build 1 is committed as M1-P3-119.** On the tree: worker lint, typecheck and the full worker run passed (2,842 passed, 2 skipped). 64 mutations, all CAUGHT. I read the source diff, the test file's fixtures and F1 to F4, the added lines of `managed-update-visibility.test.ts` (no line removed), and the logs of p31, p33,
+  p128, o14 and o46. Next: gate `b4a-4a-3b`, then the review of `3447189..HEAD`, then push, then build 2a.
+- **Decided alone:** no audit row when a whole question is refused (`invalid_flush`, `binding_mismatch`), because no recipient was decided; a recipient without `channel.subscribe` counts once for each kind asked for. Neither changes who sees what.
+- **For build 2a, from build 1:** each answer applies only to the sockets of that call; an agent's mark is dropped only for a socket that was granted `agents` in the same call; the Channel's own check that a run is active, before asking and at every send, is the only one there is.
