@@ -124,3 +124,11 @@ Answers of 2026-12-29 to four more questions asked with AskUserQuestion, each wi
 - **OD-35. A claim by a person for their own agent that has already ended stays as it is** ("Leave it as it is"), the same on linked and unlinked Channels. They were told that it can
   happen by accident, and that nobody can release such a Task if the person has left the Workspace.
 - **OD-36. Tasks still held by agents that ended before the fix of OD-30 are not repaired** ("No repair").
+
+Answers of 2026-12-29 to three more questions asked with AskUserQuestion, each with the option Pranay chose:
+
+- **OD-37. The Channel's name on the Workspace page becomes a link to that Channel** ("Yes, add the link"), only for people who may read the Channel; everyone else sees the plain name, as today. It changes no access.
+- **OD-38. An agent on a linked Channel that also lacks the right to post Updates cannot end itself** ("No, as today"): it gets a 404, and its Tasks are freed when it counts as gone, about 10 minutes after it
+  registered. This limits OD-34, which was asked about the right to view agents.
+- **OD-39. The wrong 404 at each heartbeat of an agent without the right to view agents is fixed in part 4** ("In part 4"). Part 4 cannot be finished without it; a test must show that such an agent keeps its run over
+  several heartbeats and that its end arrives.

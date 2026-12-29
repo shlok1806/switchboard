@@ -264,3 +264,17 @@ Older ones are in this file's versions of M1-P3-98 and M1-P3-103.
   B18 with calls and wakes at each end, lookups listed separately from rows of `events`, "over 250" instead of "over 500" in 3.5, 3B's rule about the same reader.
 - **Reason for B20's looser total, for the gate:** the test was written in this slice (M1-P3-110). Before: fewer than 1,000 rows read in all past 10,500 foreign Events. Now: past 20,500, at most 10,100 by the near walk and fewer than 1,000 by everything else. Not weaker in what it protects: the indexed part
   must still not read the table (mutation 31), and the walk has a bound of its own (mutation 38).
+- **Questions 9, 10 and 11 are answered: OD-38, OD-39 and OD-37.** No question is waiting. The builder of half C works from `f942415`. The planner writes 3B's eighth version (OD-37 and the seventh critic's seven points).
+- **Queue, part 4:** OD-39 is a condition for closing it.
+- **3B's plan, eighth version, is saved** (OD-37, the seventh critic's points, five more tests that half B's SQL had made blind); an eighth critic reads it. The builder of half C is still at work.
+- **3B's plan, eighth version: READY** (eighth critic, nothing blocking) **and approved by me.** Do not change the file. Rulings as listed for the sixth version above, and OD-37 for the link; what was added since then to who sees or does something is only that link, and that "Take over" for oneself is not offered where the server
+  would answer 400. Commit it when no builder works. Order after 3A is pushed: builds 1, 2a, 2b, 3, 4, each with its own gate and review.
+- **For 3B's builders (eighth critic; replaces the test notes of the sixth and seventh, which the plan now holds):** 2a: L8, L16, L23 and every test that moves the pump's clock set `leaseExpiresAt` beyond the simulated time and assert at the end that the socket is open and its lease current (126); a refused
+  `reload` send leaves cursor, count and rest unchanged and gives the socket its own retry delay, with a case in L12 or K2; the `world()` comparisons in the acks, frames and proxy tests must hold unchanged, stop and report; the reclaim is at `channel.ts:1200`; compare the reader's contract
+  with half C as committed. Build 4: the demo script stops with an error at "serving the stopgap page"; a note that the link can give a 404 while a link of the repo is unfinished.
+- **Told to Pranay in the chat:** 33 minutes for 200 Tasks above 48 KB, and the Tasks' times beside more than 50 changing agents.
+- **3A, half C is committed as M1-P3-113.** On the tree: worker lint, typecheck and the full worker run passed (2,813 passed, 2 skipped). 58 mutations, all CAUGHT; number 50 survived a first version of B27, which was strengthened, and both runs are in `mutants.log`. I read the source diff, every removed test
+  line, B27, B29, B21, the records, and the logs of 18, 27 (far), 40, 51 and 54.
+- **Decided alone:** (1) the one time limit that was passed (M1, 20 agents, 500 stored runs, 11 and 21 ms slower in two runs) is noise: another program used four of eight cores, and six more runs do not repeat it; the rows of `events` are the same as before half B; (2) `iif` in the near statement is a
+  difference from the plan without a change of meaning, with its own mutation z1; (3) pages that need the far search are up to 27 ms slower than in half B.
+- **3B's plan, eighth version, is committed with this record.** Now: full gate for `b4a-4a-3a`, with reasons for four test files; last gate on other code: `44b68a5`. Then the security review of `4ec78e6..HEAD`.
