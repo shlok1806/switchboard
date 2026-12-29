@@ -73,7 +73,7 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
     - An agent's Updates disappear from managed reads once its execution ends, and a new execution does not
       bring them back. They stay stored.
 
-OD-1 to OD-7 are Pranay's decisions of 2026-12-29, in full in `m1/OVERSEER.md`.
+OD-1 to OD-7 are Pranay's decisions of 2026-12-29, in full in `m1/DECISIONS.md`.
 
 ## Rules and tools
 - `claude --agent overseer` runs the remaining slices. `m1/OVERSEER.md` is its queue and restart point.

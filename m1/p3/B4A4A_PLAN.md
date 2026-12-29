@@ -18,7 +18,7 @@ Pranay approved this plan with the decisions below. Where they differ from the t
    `frame.hook`, `frame.proxy` or `agent.heartbeat`. A denial on one of those operations is kept 90 days and is
    listed with the decisions.
 2. **Part 3 is on hold** until Pranay approves a design for two gaps in managed reads. *(Decided 2026-12-29, OD-2
-   and OD-3 in `m1/OVERSEER.md`: both kinds of Update must be readable. They are designed and built as a
+   and OD-3 in `m1/DECISIONS.md`: both kinds of Update must be readable. They are designed and built as a
    slice of their own before part 3, and part 3 is then revised.)* Both were confirmed at
    `6222af6`, in the code and by running them on a linked Channel. Part 1 does not fix them.
    1. **A Person's Updates are saved but never read back.** `POST /api/updates` answers 201 and stores the Event

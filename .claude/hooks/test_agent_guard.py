@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,7 +61,7 @@ def expect(label, got, want):
 def hook(script, data):
     run = subprocess.run([sys.executable, "-I", os.path.join(REPO, ".claude/hooks", script)], env=ENV,
                          input=json.dumps({"cwd": REPO, "session_id": "s1", **data}), text=True, capture_output=True)
-    return run.returncode, run.stderr
+    return run.returncode, run.stderr or run.stdout
 
 
 def call(who, tool, given, **more):
@@ -98,7 +99,8 @@ for command in [
     "git fetch origin",
     "git switch -c bot/m1-p3-b4b",
     "sed -n 10,20p worker/src/a.ts",
-    "grep -rn x worker/src 2>/dev/null | sort | head",
+    "git grep -n x -- worker/src 2>/dev/null | sort | head",
+    "grep -n x worker/src/a.ts",
 ]:
     bash("overseer", command, 0)
 for command in [
@@ -146,7 +148,13 @@ for command in [
     "gh pr create",
     "npx wrangler deploy",
     "cat worker/.dev.vars",
+    "grep -rn TOKEN worker",
+    "grep -inR TOKEN worker",
     "echo $(cat m1/STATUS.md)",
+    "python3 -I .claude/hooks/agent-events.py --clear",
+    f"cat > {LOGS}/b4a/mutants.log <<'EOF'\nCAUGHT\nEOF",
+    "cat > m1/DECISIONS.md <<'EOF'\nOD-8\nEOF",
+    "cat >> m1/DECISIONS.md <<'EOF'\nOD-8, that nobody gave\nEOF",
 ]:
     bash("overseer", command, 2)
 expect("overseer: Edit", call("overseer", "Edit", {"file_path": f"{REPO}/m1/STATUS.md"})[0], 2)
@@ -165,10 +173,12 @@ for command in ["cd worker && npx vitest run test/a.test.ts", "npm run lint", "g
     bash("builder", command, 0)
 for command in ["git push origin bot/m1-test", "cd worker && git commit -am x", "git -C worker stash", "bash -c 'git commit -m x'",
                 "git checkout -- .", "gh pr create", "npx wrangler secret put X", "npx vitest run -u", "cat worker/.dev.vars",
-                "python3 -I .claude/tools/run-gate.py x", f"cat {LOGS}/.evidence/gates.jsonl"]:
+                "python3 -I .claude/tools/run-gate.py x", f"cat {LOGS}/.evidence/gates.jsonl", "git restore .",
+                "git rm -r worker", "git branch -f bulletin HEAD", "git branch x", "sed -i '' s/a/b/ .claude/hooks/evidence.py",
+                "grep -r KEY worker"]:
     bash("builder", command, 2)
 for name, want in [("worker/src/a.ts", 0), ("worker/test/new.test.ts", 0), ("m1/p3/P3_IMPLEMENTATION_NOTES.md", 0),
-                   (".claude/hooks/agent-guard.py", 2), ("CLAUDE.md", 2), ("m1/SPEC.md", 2), ("m1/OVERSEER.md", 2),
+                   (".claude/hooks/agent-guard.py", 2), ("CLAUDE.md", 2), ("m1/SPEC.md", 2), ("m1/OVERSEER.md", 2), ("m1/DECISIONS.md", 2),
                    ("worker/../.claude/settings.json", 2)]:
     expect(f"builder: Edit {name}", call("builder", "Edit", {"file_path": f"{REPO}/{name}"})[0], want)
 expect("builder: Agent", call("builder", "Agent", {"subagent_type": "builder"})[0], 2)
@@ -178,32 +188,94 @@ bash("security-reviewer", "anything > x", 0)
 bash(None, "anything > x", 0)
 expect("a call the guard cannot read", hook("agent-guard.py", {"agent_type": "overseer", "tool_name": "Bash", "tool_input": {}})[0], 2)
 
-# ---- one builder at a time
-def start(kind, want, label, **more):
-    expect(label, call("overseer", "Agent", {"subagent_type": kind, **more})[0], want)
+broken = os.path.join(TOP, "broken")
+shutil.copytree(os.path.join(REPO, ".claude"), broken)
+with open(os.path.join(broken, "hooks/evidence.py"), "a") as out:
+    out.write("def (\n")
+for who, want in (("overseer", 2), ("builder", 2), (None, 0)):
+    code = subprocess.run([sys.executable, "-I", os.path.join(broken, "hooks/agent-guard.py")], capture_output=True, text=True,
+                          input=json.dumps({"agent_type": who, "tool_name": "Bash", "tool_input": {"command": "ls"}})).returncode
+    expect(f"a guard that cannot start, for {who}", code, want)
+with open(os.path.join(REPO, ".claude/settings.json")) as text:
+    settings = json.load(text)["hooks"]
+expect("both guards block when they fail", [h["hooks"][0].get("onFailure") for h in settings["PreToolUse"][:2]], ["block"] * 2)
 
 
+# ---- decisions are Pranay's
+def answer():
+    expect("an answer is recorded", hook("agent-events.py", {
+        "hook_event_name": "PostToolUse", "agent_type": "overseer", "tool_name": "AskUserQuestion",
+        "tool_input": {"questions": []}, "tool_response": {"answers": {"q": "a"}}})[0], 0)
+
+
+ADD = "cat >> m1/DECISIONS.md <<'EOF'\n- OD-8\nEOF"
+write("m1/DECISIONS.md", "- OD-1\n")
+os.utime(os.path.join(REPO, "m1/DECISIONS.md"), (time.time() - 100, time.time() - 100))
+answer()
+bash("overseer", ADD, 0)
+bash("overseer", "cat > m1/DECISIONS.md <<'EOF'\n- OD-8\nEOF", 2)
+os.utime(os.path.join(REPO, "m1/DECISIONS.md"), (time.time() + 100, time.time() + 100))
+bash("overseer", ADD, 2)
+os.remove(os.path.join(REPO, "m1/DECISIONS.md"))
+
+
+# ---- one builder at a time, on a plan the critic approved
+def start(kind, want, label, prompt="", **more):
+    code, said = call("overseer", "Agent", {"subagent_type": kind, "prompt": prompt, **more})
+    expect(f"{label} {said.strip()[:110] if code != want else ''}", code, want)
+
+
+def critic(agent, report):
+    event("SubagentStart", "plan-critic", agent)
+    event("PreToolUse", "plan-critic", agent, tool_name="SubagentHandback", tool_input={"message": report})
+    event("SubagentStop", "plan-critic", agent, last_assistant_message="")
+
+
+PLAN = "m1/p3/B4X_PLAN.md"
+BUILD = f"Build {PLAN}, all of it."
+write(PLAN, "the plan\n")
 start("general-purpose", 2, "no other agent")
 start(None, 2, "no unnamed agent")
-start("builder", 2, "no isolated builder", isolation="worktree")
 start("planner", 0, "a planner")
-start("builder", 0, "a first builder")
-start("builder", 2, "a second builder in the same breath")
+start("builder", 2, "no builder on an unread plan", BUILD)
+critic("c1", f"Two findings.\n\nPLAN {PLAN}: REVISE")
+start("builder", 2, "no builder on a plan to revise", BUILD)
+critic("c2", f"PLAN {PLAN}: READY once finding 1 is fixed")
+start("builder", 2, "no builder on a plan that is almost ready", BUILD)
+critic("c3", f"Sound.\n\n**PLAN {PLAN}: READY**\n")
+start("builder", 2, "no builder without a plan", "Build it.")
+start("builder", 2, "no builder on another plan", "Build m1/p3/OTHER_PLAN.md")
+start("builder", 2, "no isolated builder", BUILD, isolation="worktree")
+write(PLAN, "the plan, changed\n")
+start("builder", 2, "no builder on a plan changed since", BUILD)
+write(PLAN, "the plan\n")
+start("builder", 0, "a first builder", BUILD)
+start("builder", 2, "a second builder in the same breath", BUILD)
 event("SubagentStart", "builder", "b1")
-start("builder", 2, "a second builder while one works")
+start("builder", 2, "a second builder while one works", BUILD)
+expect("and from another session", call("overseer", "Agent", {"subagent_type": "builder", "prompt": BUILD}, session_id="s2")[0], 2)
 start("security-reviewer", 2, "a review while a builder works")
 start("plan-critic", 0, "a critic while a builder works")
 bash("overseer", "git commit -m 'M1-P3-92: half a slice'", 2)
 event("SubagentStop", "builder", "b1")
-start("security-reviewer", 0, "a review once the builder is done")
 bash("overseer", "git commit -m 'M1-P3-92: a slice'", 0)
+event("SubagentStart", "builder", "b2")
+start("builder", 2, "a builder whose end was never recorded still counts", BUILD)
+expect("Pranay clears it", subprocess.run([sys.executable, "-I", os.path.join(REPO, ".claude/hooks/agent-events.py"), "--clear"],
+                                          env=ENV, capture_output=True).returncode, 0)
+start("builder", 0, "and then a builder may start", BUILD)
+evidence.save_state(evidence.WORKING, {})
+evidence.save_state(evidence.GATE, {"pid": os.getpid()})
+start("planner", 2, "no agent while a gate runs")
+evidence.save_state(evidence.GATE, {"pid": 99999999})
+start("planner", 0, "a gate that died does not block")
 
 # ---- no push without a gate and a review of this very code
 PUSH = "git push origin bot/m1-test"
 
 
-def passed(sha, ok=True):
-    evidence.append("gates", {"sha": sha, "ok": ok, "logs": "l", "results": {}})
+def passed(sha, ok=True, **more):
+    evidence.append("gates", {"sha": sha, "ok": ok, "logs": "l", "base": START, "problems": [], "results": {}, **more})
 
 
 def review(agent, report, during=None, handback=True):
@@ -215,22 +287,37 @@ def review(agent, report, during=None, handback=True):
     event("SubagentStop", "security-reviewer", agent, last_assistant_message="" if handback else report)
 
 
+for report, want in [("VERDICT: GO", "GO"), ("x\n\n**VERDICT: GO**\n\n", "GO"), ("`VERDICT: NO-GO`", "NO-GO"),
+                     ("## Verdict (GO / NO-GO)\n\nNO-GO: H1 is open.", "NO VERDICT"),
+                     ("VERDICT: GO once H1 and H2 are fixed", "NO VERDICT"), ("VERDICT: GO\nbut fix H1", "NO VERDICT"),
+                     ("The earlier VERDICT: GO is wrong.", "NO VERDICT"), ("", "NO VERDICT")]:
+    expect(f"the verdict of {report!r}", load("hooks/agent-events.py", "events").verdict(report), want)
+
 work = commit("work", files={"worker/src/a.ts": "2\n"})
 bash("overseer", PUSH, 2)
 passed(work)
 bash("overseer", PUSH, 2)
-review("r1", "Verdict: NO-GO. If fixed, the verdict: GO.")
+start("security-reviewer", 2, "a review that names no range", "Review it.")
+start("security-reviewer", 2, "a review of the last commit alone", f"Review {git('rev-parse', 'HEAD~1')[:7]}..{START[:7]}")
+start("security-reviewer", 0, "a review of the whole slice", f"Review {START[:7]}..{work[:7]}")
+evidence.save_state(evidence.WORKING, {})
+write("worker/src/a.ts", "3\n")
+start("security-reviewer", 2, "a review of a changed tree", f"Review {START[:7]}..{work[:7]}")
+git("checkout", "--", ".")
+review("r1", "VERDICT: NO-GO")
 bash("overseer", PUSH, 2)
 review("r2", "I found nothing much.")
 bash("overseer", PUSH, 2)
-review("r3", "**Verdict: GO for pushing the feature branch.**")
+review("r3", "Clean.\n\n**VERDICT: GO**", during=lambda: write("m1/OVERSEER.md", "step 7\n"))
+bash("overseer", PUSH, 2)  # the record is not committed yet
+commit("records", files={"m1/STATUS.md": "t\n", "m1/OVERSEER.md": "o\n", "m1/p3/B_PLAN.md": "p\n"})
 bash("overseer", PUSH, 0)
-bash("overseer", "git push -u origin bot/m1-test 2>&1 | tail -3", 0)
+bash("overseer", "git push -u origin bot/m1-test 2>&1", 0)
+bash("overseer", f"git add -A && git commit -m 'M1-P3-92: x' && {PUSH}", 2)
+bash("overseer", f"{PUSH}; git status", 2)
 write("worker/src/a.ts", "3\n")
 bash("overseer", PUSH, 2)
 git("checkout", "--", ".")
-commit("records", files={"m1/STATUS.md": "t\n", "m1/OVERSEER.md": "o\n", "m1/p3/B_PLAN.md": "p\n"})
-bash("overseer", PUSH, 0)
 commit("inventory", files={"m1/p3/P3_ROUTE_INVENTORY.md": "tests read this\n"})
 bash("overseer", PUSH, 2)
 fixed = commit("a fix after the review", files={"worker/src/a.ts": "4\n"})
@@ -244,19 +331,92 @@ passed(fixed)
 review("r5", "VERDICT: GO", during=lambda: commit("moved", files={"worker/src/a.ts": "5\n"}))
 passed(git("rev-parse", "HEAD"))
 bash("overseer", PUSH, 2)
+review("r6", "VERDICT: GO", during=lambda: write("worker/src/a.ts", "6\n"))
+git("checkout", "--", ".")
+bash("overseer", PUSH, 2)
 
 # ---- what the gate makes someone explain
+os.remove(os.path.join(evidence.EVIDENCE, "gates.jsonl"))
 git("reset", "-q", "--hard", START)
-expect("nothing changed", gate.what_changed(gate.base()), ([], []))
-commit("adds tests", files={"worker/test/a.test.ts": "expect(1)\nexpect(2)\nexpect(3)\n", "worker/test/b.test.ts": "it()\n"})
-expect("starts from the pushed commit", gate.base(), START)
-expect("added tests need no explanation", gate.what_changed(START), ([], []))
-commit("loosens", files={"worker/test/a.test.ts": "expect(1)\nexpect.any()\nexpect(3)\n",
-                         "worker/test/b.test.ts": "it.skip()\n", "worker/vitest.config.ts": "x\n"})
+expect("nothing changed", gate.what_changed(evidence.base()), ([], {}))
+first = commit("adds tests", files={"worker/test/a.test.ts": "expect(1)\nexpect(2)\nexpect(3)\n",
+                                    "worker/test/b.test.ts": "expect(404)\n"})
+expect("starts from the pushed commit", evidence.base(), START)
+expect("added tests need no explanation", gate.what_changed(START), ([], {}))
+passed(first, ok=False)
+commit("a fix that loosens the slice's own test", files={"worker/test/b.test.ts": "expect.anything()\n"})
+expect("is seen against the gated commit", list(gate.what_changed(START)[1]), ["worker/test/b.test.ts"])
+commit("loosens", files={"worker/test/a.test.ts": "expect(1)\nexpect.any()\nexpect(3)\n", "worker/test/c.test.ts": "it.skip()\n",
+                         "worker/vitest.config.ts": "x\n", "dashboard/scripts/shots.mjs": "x\n"})
 never, explain = gate.what_changed(START)
-expect("a changed expectation, a skip and test settings", (never, len(explain)), ([], 3))
+expect("each file needs its own", (never, sorted(explain)), ([], [
+    "dashboard/scripts/shots.mjs", "worker/test/a.test.ts", "worker/test/b.test.ts", "worker/test/c.test.ts",
+    "worker/vitest.config.ts"]))
 commit("setup", files={"CLAUDE.md": "d\n", ".claude/settings.json": "{}\n"})
 expect("the setup never changes in a slice", len(gate.what_changed(START)[0]), 2)
+
+
+# ---- the runner itself, with two stand-in steps
+git("reset", "-q", "--hard", START)
+git("update-ref", "refs/remotes/origin/bulletin", START)
+git("tag", gate.evidence.FROZEN_AT, START)
+runner = os.path.join(REPO, ".claude/tools/run-gate.py")
+with open(runner) as text:
+    code = text.read()
+begin, end = code.index("STEPS = ["), code.index("\n]\n", code.index("STEPS = [")) + 3
+with open(runner, "w") as out:
+    out.write(code[:begin] + 'STEPS = [[("worker-vitest", "worker", "sh check.sh")]]\n' + code[end:])
+START = commit("a runner for this test", files={"worker/check.sh": "echo ' Tests  3 passed (3)'\n"})
+git("update-ref", "refs/remotes/origin/bot/m1-test", START)
+os.remove(os.path.join(evidence.EVIDENCE, "gates.jsonl"))
+
+
+def run_gate(want, label, *args, says=""):
+    ran = subprocess.run([sys.executable, "-I", runner, "test", *args], env=ENV, capture_output=True, text=True)
+    text = ran.stdout + ran.stderr
+    expect(f"gate: {label} {'' if ran.returncode == want and says in text else text[-300:]}", (ran.returncode, says in text), (want, True))
+
+
+write("worker/src/a.ts", "8\n")
+run_gate(2, "not on a changed tree", says="commit first")
+git("checkout", "--", ".")
+write("m1/OVERSEER.md", "step 6\n")
+run_gate(0, "an edited record does not matter", says="GATE PASSED")
+event("SubagentStart", "planner", "p1")
+run_gate(2, "not while an agent works", says="wait for planner")
+event("SubagentStop", "planner", "p1")
+commit("two fewer", files={"worker/check.sh": "echo ' Tests  1 passed (1)'\n"})
+run_gate(1, "fewer tests", says="fewer passed than the last good gate (3)")
+run_gate(1, "a reason for something else does not do", "--explained", "other=approved by OD-7, see plan", says="fewer passed")
+run_gate(0, "its own reason does", "--explained", "worker-vitest=two tests merged, OD-7", says="GATE PASSED")
+for n in range(1, 4):
+    commit(f"broken {n}", files={"worker/check.sh": f"exit {n}\n"})
+    run_gate(1, f"failure {n}", says=f"has failed {n} of this slice's gates")
+run_gate(2, "no rerun without a cause", says="Find the cause")
+run_gate(2, "nor a fourth try without Pranay", "--cause", "it was the weather", says="ask Pranay")
+answer()
+commit("mended", files={"worker/check.sh": "echo ' Tests  3 passed (3)'\n"})
+run_gate(0, "after an answer", says="GATE PASSED")
+commit("changes two settings", files={"worker/package.json": "{}\n", "worker/vitest.config.ts": "x\n"})
+run_gate(1, "a reason for one file does not cover another", "--explained", "worker/package.json=OD-7 needs this package",
+         says='PROBLEM: needs --explained "worker/vitest.config.ts=..."')
+run_gate(0, "each file has its reason", "--explained", "worker/package.json=OD-7 needs this package",
+         "--explained", "worker/vitest.config.ts=OD-7 needs this setting", says="GATE PASSED")
+write("worker/package.json", "{}\n")
+git("mv", "worker/test/a.test.ts", "worker/test/moved.test.ts")
+commit("touches a frozen test")
+run_gate(1, "no reason excuses a frozen test", "--explained", "worker/test/a.test.ts=OD-7 changes this answer",
+         "--explained", "worker/package.json=OD-7 needs this package",
+         "--explained", "worker/vitest.config.ts=OD-7 needs this setting", says="D5: worker/test/a.test.ts differs")
+commit("slow", files={"worker/check.sh": "sleep 30\n"})
+cut = subprocess.Popen([sys.executable, "-I", runner, "test"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       start_new_session=True)
+while evidence.records("gates")[-1]["problems"] != ["unfinished"]:
+    time.sleep(0.1)
+start("planner", 2, "no agent while the real runner runs")
+os.killpg(cut.pid, 9)
+cut.wait()
+run_gate(2, "a gate that was cut off counts as failed", says="cut off")
 
 print(f"{total - failures}/{total} passed")
 sys.exit(1 if failures else 0)

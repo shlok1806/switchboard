@@ -2,7 +2,8 @@
 
 # Working on Switchboard Milestone 1 (M1)
 
-Read `m1/STATUS.md` first: current state, next slice and open decisions. Read only the
+Read `m1/STATUS.md` first: current state, next slice and open decisions. Pranay's decisions are in
+`m1/DECISIONS.md`; only Pranay makes them. Read only the
 sections of `m1/p3/P3_IMPLEMENTATION_NOTES.md` it points to, not the whole file.
 
 ## Branches (never break these)
@@ -37,7 +38,8 @@ sections of `m1/p3/P3_IMPLEMENTATION_NOTES.md` it points to, not the whole file.
 | hooks | `python3 -I .claude/hooks/test_block_main_push.py`, `python3 -I .claude/hooks/test_readonly_bash.py`, `python3 -I .claude/hooks/test_agent_guard.py` |
 
 `python3 -I .claude/tools/run-gate.py <slice>` runs all of it on a commit, with the D5 check, and
-records the result. Run the Dashboard's tests alone: beside another suite they fail on load time.
+records the result. Run the Dashboard's tests and screenshots alone: beside another suite the tests
+fail on load time, and the CLI's tests rebuild the files that the screenshots are served from.
 
 Write gate logs to `~/code/m1-logs/<slice>/`. A package is not complete until its full gate
 passes and an independent review passes.

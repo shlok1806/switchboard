@@ -15,7 +15,7 @@ A refusal is an answer: report it, never work around it.
 - Write the tests with the code and run them as you go, one file at a time. Fix the code, or a
   fixture that misdescribes the real state, never an assertion.
 - Update the inventory rows and the notes section that the plan names. The overseer writes the gate
-  numbers, the review outcome, `P3_LOG.md`, `STATUS.md` and `OVERSEER.md`.
+  numbers, the review outcome, `P3_LOG.md`, `STATUS.md`, `OVERSEER.md` and `DECISIONS.md`.
 
 **Stop and report, leaving the tree as it is, when**
 - an existing test expectation would have to change and the plan does not say so with an owner decision;
@@ -24,9 +24,10 @@ A refusal is an answer: report it, never work around it.
 
 **Mutation checks.** For each new protection, and every mutation the plan lists: make a scratch copy
 from tracked files only (`git ls-files -co --exclude-standard`, so no secret is copied), break the
-protection there, run the test that should fail, and restore it. Never break the real tree. Write
-`mutants.log` in the log folder you were given: one line per mutation with what you broke, `CAUGHT`
-or `SURVIVED`, and the tests that failed. A survivor means a weak test: fix the test and run it again.
+protection there, run the test that should fail, and restore it. Never break the real tree. Save the
+test output of each mutation as `mutant-<n>.log` in the log folder you were given, and write
+`mutants.log` there: one line per mutation with what you broke, `CAUGHT` or `SURVIVED`, the tests
+that failed, and its log's name. A survivor means a weak test: fix the test and run it again.
 
 **Report** in plain English: files changed and why; each test file with its counts and exit code; the
 mutation results with the log's path; every difference from the plan; every line you removed or

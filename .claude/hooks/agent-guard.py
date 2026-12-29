@@ -4,7 +4,8 @@ the security-reviewer (which has its own hook), passes through.
 
 - overseer: reads, runs the gate, commits, and pushes its own `bot/m1-*` branch once the gate and a
   security review cover that code (evidence.py). Writes only records in `m1/` and logs. Starts only
-  its four agents, and one builder at a time.
+  its four agents: one builder at a time, on a plan that the plan-critic called ready, and a review
+  only of the whole slice.
 - planner, plan-critic: read only.
 - builder: edits code and tests, but no frozen test, no agent setup, no spec. Never commits or pushes.
 
@@ -23,6 +24,9 @@ sys.dont_write_bytecode = True  # a cache file would make the tree look changed
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+GUARDED = ("overseer", "planner", "plan-critic", "builder")
+
+
 def load(name: str):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, f"{name}.py"))
     module = importlib.util.module_from_spec(spec)
@@ -30,7 +34,14 @@ def load(name: str):
     return module
 
 
-evidence, push, readonly = load("evidence"), load("block-main-push"), load("readonly-bash")
+try:
+    DATA = json.load(sys.stdin)
+    if DATA.get("agent_type") not in GUARDED:
+        sys.exit(0)
+    evidence, push, readonly = load("evidence"), load("block-main-push"), load("readonly-bash")
+except Exception as error:  # any other exit code would let the call through
+    print(f"Blocked: the agent guard could not start ({error!r}).", file=sys.stderr)
+    sys.exit(2)
 ROOT, LOGS, EVIDENCE = evidence.ROOT, evidence.LOGS, evidence.EVIDENCE
 AGENTS = ("planner", "plan-critic", "builder", "security-reviewer")
 SECRETS = re.compile(r"\.dev\.vars")
@@ -61,9 +72,18 @@ SED_READ = re.compile(
     r"((\d+|\$|/[^/]*/)(,(\d+|\$|\+\d+|/[^/]*/))?)?\s*([pdq=]|s([/|#,])((?!\6).)*\6((?!\6).)*\6[gpI0-9]*)")
 
 
+def no_wide_grep(words: list[str]) -> None:
+    """A recursive grep also reads ignored files, `.dev.vars` among them."""
+    if os.path.basename(words[0]) in ("grep", "egrep", "fgrep") and any(
+            w in ("--recursive", "--dereference-recursive") or re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*", w)
+            for w in words[1:]):
+        refuse("search folders with `git grep` or the Grep tool: a recursive `grep` also reads ignored files.")
+
+
 def read_only(words: list[str]) -> None:
     """readonly-bash.py's allowlist, without the ways its commands can still write a file."""
     name = words[0]
+    no_wide_grep(words)
     if name == "sed":
         scripts = [w for w in words[1:] if not w.startswith("-")][:1]
         if any(w.startswith("-") and w not in ("-n", "-E", "-r", "-e") for w in words[1:]) or not all(
@@ -110,7 +130,7 @@ def simple_commands(command: str, cwd: str, writable):
             elif ">" in token and target != "/dev/null":
                 if re.search(r"[$*?]", target):
                     refuse("write the output file's name in full.")
-                writable(place(target, cwd))
+                writable(place(target, cwd), token == ">>")
             if words and re.fullmatch(r"\d", words[-1]):
                 words.pop()
             continue
@@ -123,30 +143,35 @@ def simple_commands(command: str, cwd: str, writable):
         yield words, cwd
 
 
-def nothing_writable(path: str) -> None:
+def nothing_writable(path: str, append: bool) -> None:
     refuse("redirecting output to a file is not allowed.")
 
 
 # ---- overseer ----------------------------------------------------------------------------------
 
-def record_file(path: str) -> None:
+def record_file(path: str, append: bool) -> None:
     if inside(path, EVIDENCE):
         refuse("only the gate and the review hook write the evidence folder.")
     if inside(path, LOGS):
+        if os.path.basename(path) == "mutants.log":
+            refuse("the builder writes mutants.log, from what it ran.")
         return
     m1 = os.path.join(ROOT, "m1")
+    if path == os.path.join(m1, "DECISIONS.md"):
+        if not append:
+            refuse("m1/DECISIONS.md holds Pranay's decisions: only add to it, with `cat >> m1/DECISIONS.md <<'EOF'`.")
+        answers = evidence.records("answers")
+        if not answers or answers[-1]["at"] < os.path.getmtime(path):
+            refuse("no answer from Pranay has been recorded since the last decision was added. Ask with "
+                   "AskUserQuestion, also to confirm something they wrote in the chat.")
+        return
     if inside(path, m1) and path.endswith(".md") and path != os.path.join(m1, "SPEC.md"):
         return
     refuse("the overseer writes only records (`m1/**/*.md`, except SPEC.md) and logs (`~/code/m1-logs/`). "
            "Code, tests and setup are the builder's or Pranay's.")
 
 
-def builder_running(session: str) -> bool:
-    now = evidence.state("builder")
-    return now.get("session") == session and (bool(now.get("ids")) or time.time() - now.get("asked", 0) < 60)
-
-
-def overseer_git(args: list[str], session: str) -> bool:
+def overseer_git(args: list[str]) -> bool:
     """True when this git command was checked here. Otherwise it must be a read."""
     sub, rest = (args + [""])[0], args[1:]
     if sub in ("fetch", "ls-remote"):
@@ -156,8 +181,9 @@ def overseer_git(args: list[str], session: str) -> bool:
     if sub == "add":
         return True
     if sub == "commit":
-        if builder_running(session):
-            refuse("a builder is still working in this tree; commit when it is done.")
+        busy = evidence.working("builder", "security-reviewer")
+        if busy:
+            refuse(f"a {busy[0]} is still working in this tree; commit when it is done. {STUCK}")
         options = [w for w in rest if w != "-q"]
         if len(options) != 2 or options[0] != "-m":
             refuse("commit as `git commit -m \"M1-P<n>-<k>: <title>\"`, with no other options.")
@@ -175,7 +201,7 @@ def overseer_git(args: list[str], session: str) -> bool:
             refuse(f"push only as `git push origin {branch if branch.startswith('bot/m1-') else 'bot/m1-...'}`, "
                    "from that branch.")
         if evidence.git("status", "--porcelain") != "":
-            refuse("commit or explain the uncommitted changes before pushing.")
+            refuse("commit the slice's records first, and find out where any other uncommitted change comes from.")
         todo = evidence.missing("HEAD")
         if todo:
             refuse("not ready to push: " + "; ".join(todo) + ".")
@@ -183,10 +209,13 @@ def overseer_git(args: list[str], session: str) -> bool:
     return False
 
 
-def overseer_bash(command: str, cwd: str, session: str) -> None:
+def overseer_bash(command: str, cwd: str) -> None:
     if ".evidence" in push.strip_documents(command):
-        refuse("the evidence folder is written and read by the hooks and the gate only.")
-    for words, _ in simple_commands(command, cwd, record_file):
+        refuse("commands may not name the evidence folder. Open a report there with Read.")
+    commands = list(simple_commands(command, cwd, record_file))
+    if len(commands) > 1 and any("git" in words and "push" in words for words, _ in commands):
+        refuse("`git push` runs alone: it is checked before the command starts.")
+    for words, _ in commands:
         words = words[1:] if words[0] == "rtk" and len(words) > 1 else words
         name = words[0]
         if re.fullmatch(r"[A-Za-z_]\w*=.*", name, re.S):
@@ -195,7 +224,7 @@ def overseer_bash(command: str, cwd: str, session: str) -> None:
             if len(words) > 1 and words[1] == "-c":
                 refuse("no one-off git settings.")
             args = words[3:] if words[1:2] == ["-C"] else words[1:]
-            if overseer_git(args, session):
+            if overseer_git(args):
                 continue
         if name == "python3":
             if words[1:2] == ["-I"] and re.fullmatch(
@@ -216,33 +245,58 @@ def overseer_bash(command: str, cwd: str, session: str) -> None:
         read_only(words)
 
 
-def overseer_agent(given: dict, session: str) -> None:
-    kind = given.get("subagent_type")
+STUCK = f"If it is not running any more, Pranay clears the record with `{evidence.CLEAR}`."
+
+
+def overseer_agent(given: dict) -> None:
+    kind, prompt = given.get("subagent_type"), str(given.get("prompt", ""))
     if kind not in AGENTS:
         refuse(f"the overseer starts only {', '.join(AGENTS)}.")
     if given.get("isolation"):
         refuse("agents work in this worktree, without isolation.")
-    if kind in ("builder", "security-reviewer") and builder_running(session):
-        refuse("a builder is already working. One builder at a time, and no review of a moving tree.")
+    if evidence.gate_running():
+        refuse("a gate is running, and agents would slow its tests or change its code. Start this when it ends.")
     if kind == "builder":
-        evidence.save_state("builder", {"session": session, "ids": [], "asked": time.time()})
+        if evidence.working("builder", "security-reviewer"):
+            refuse(f"a builder or a security review is under way: one builder at a time. {STUCK}")
+        plans = sorted(set(re.findall(r"m1/p3/[\w.-]+_PLAN\.md", prompt)))
+        if len(plans) != 1:
+            refuse("name the one approved plan to build, as `m1/p3/<SLICE>_PLAN.md`, in the builder's prompt.")
+        problem = evidence.plan_problem(plans[0])
+        if problem:
+            refuse(f"{problem}. Only an approved plan is built.")
+    if kind == "security-reviewer":
+        if evidence.working("builder", "security-reviewer"):
+            refuse(f"a builder or another security review is under way. {STUCK}")
+        if evidence.dirty():
+            refuse("commit first: a review covers commits, not a changed tree.")
+        start, head = evidence.base(), evidence.git("rev-parse", "HEAD") or ""
+        ranges = re.findall(r"\b([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})\b", prompt)
+        if start != head and not any(start.startswith(a) and head.startswith(b) for a, b in ranges):
+            refuse(f"a review covers the whole slice: name the range {start[:7]}..{head[:7]} in its prompt.")
+    if kind in ("builder", "security-reviewer"):
+        with evidence.changing(evidence.WORKING) as everyone:  # until its start is recorded
+            everyone[f"asked-{kind}"] = {"kind": kind, "since": time.time(), "asked": True}
 
 
 # ---- builder -----------------------------------------------------------------------------------
 
 BUILDER_GIT = {"push", "send-pack", "commit", "stash", "reset", "checkout", "switch", "merge", "rebase", "tag",
                "update-ref", "worktree", "cherry-pick", "revert", "am", "clean", "config", "pull", "fetch",
-               "commit-tree", "symbolic-ref", "remote", "gc", "reflog"}
+               "commit-tree", "symbolic-ref", "remote", "gc", "reflog", "restore", "rm", "read-tree"}
 
 
 def builder_bash(command: str) -> None:
     if ".evidence" in command or "run-gate" in command:
         refuse("the overseer runs the gate and owns its evidence.")
+    if re.search(r"(?<!~/)\.claude\b", push.strip_documents(command)):
+        refuse("the agent setup is not the builder's. To read it, use Read.")
     try:
         parsed = list(push.segments(push.strip_documents(command)))
     except ValueError:
         refuse("the command could not be parsed; write files with Write or Edit.")
     for words in parsed:
+        no_wide_grep(words)
         for i, word in enumerate(words):
             name, rest = os.path.basename(word), words[i + 1:]
             if name in push.SHELLS or name == "eval":
@@ -253,6 +307,8 @@ def builder_bash(command: str) -> None:
                     rest = rest[2:] if rest[0] in push.GIT_OPTS_WITH_VALUE else rest[1:]
                 if rest and rest[0] in BUILDER_GIT:
                     refuse(f"the builder does not run `git {rest[0]}`; it leaves its work uncommitted for the overseer.")
+                if rest[:1] == ["branch"] and any(not w.startswith("-") or w in readonly.GIT_BRANCH_WRITE for w in rest[1:]):
+                    refuse("the builder may only list branches.")
             elif name == "gh" and i == 0:
                 refuse("the builder does not use GitHub.")
             elif re.fullmatch(r"wrangler(@.*)?", name) and rest and rest[0] not in ("dev", "types", "--version"):
@@ -268,7 +324,8 @@ def builder_file(path: str, cwd: str) -> None:
     if not inside(full, ROOT):
         return
     name = os.path.relpath(full, ROOT)
-    if name.startswith(".claude" + os.sep) or name in ("CLAUDE.md", "AGENTS.md", "m1/SPEC.md", "m1/OVERSEER.md"):
+    if name.startswith(".claude" + os.sep) or name in ("CLAUDE.md", "AGENTS.md", "m1/SPEC.md", "m1/OVERSEER.md",
+                                                                "m1/DECISIONS.md"):
         refuse(f"`{name}` belongs to Pranay or the overseer.")
     if name in evidence.frozen_tests():
         refuse(f"`{name}` is frozen (D5). If it conflicts with the plan, stop and report it.")
@@ -278,9 +335,7 @@ def builder_file(path: str, cwd: str) -> None:
 
 def guard(data: dict) -> None:
     kind, tool, given = data.get("agent_type"), data.get("tool_name"), data.get("tool_input") or {}
-    cwd, session = data.get("cwd") or ROOT, data.get("session_id") or ""
-    if kind not in ("overseer", "planner", "plan-critic", "builder"):
-        return
+    cwd = data.get("cwd") or ROOT
     asked = " ".join(str(given.get(k, "")) for k in ("command", "file_path", "path", "glob"))
     if SECRETS.search(push.strip_documents(asked)):
         refuse("no agent reads `.dev.vars`.")
@@ -289,9 +344,9 @@ def guard(data: dict) -> None:
         if edits:
             refuse("the overseer never edits files; it writes records with `cat > m1/... <<'EOF'`.")
         if tool in ("Agent", "Task"):
-            overseer_agent(given, session)
+            overseer_agent(given)
         if tool == "Bash":
-            overseer_bash(given["command"], cwd, session)
+            overseer_bash(given["command"], cwd)
     elif kind == "builder":
         if tool in ("Agent", "Task"):
             refuse("the builder starts no agents.")
@@ -309,7 +364,7 @@ def guard(data: dict) -> None:
 
 def main() -> None:
     try:
-        guard(json.load(sys.stdin))
+        guard(DATA)
     except Refused as reason:
         print(f"Blocked: {reason}", file=sys.stderr)
         sys.exit(2)

@@ -10,12 +10,18 @@ stands so that a new session can continue. Git and the logs win over this file w
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 2: send fence, acks and inbound `proxy` |
 | Step | 1, plan. Not started. |
+| Plan file | none yet. It will be `m1/p3/B4A4A_2_PLAN.md` |
+| Last critic verdict | none |
+| Rulings the plan relies on | none yet |
+| Slice starts from | the last pushed commit |
+| Log folder | `~/code/m1-logs/b4a-4a-2/` |
+| Agent or gate running | none |
 | Attempts | none |
-| Builder running | no |
 | Waiting for Pranay | nothing |
 
-Part 2 already has an approved plan, `m1/p3/B4A4A_PLAN.md`, "Part 2". Step 1 for it is to check that plan
-against today's code and the critic, not to write a new one.
+Pranay approved the B4a-4a plan, `m1/p3/B4A4A_PLAN.md`, with its four parts. For each part that is still to
+build, the planner checks that part against today's code and the decisions, and writes it out as a plan
+file of its own. It does not start over.
 
 ## Queue
 
@@ -25,7 +31,7 @@ In this order. A slice starts when the one before it is pushed; planning ahead i
 |---|---|---|---|
 | 1 | B4a-4a part 1 | Audit retention and paging, touched-file cap, owner share | **Done**, M1-P3-88 to 90 |
 | 2 | B4a-4a part 2 | `B4A4A_PLAN.md`, "Part 2" | Next |
-| 3 | Update visibility | OD-2 and OD-3 below, designed and built before part 3 | Needs a plan |
+| 3 | Update visibility | OD-2 and OD-3, designed and built before part 3 | Needs a plan |
 | 4 | B4a-4a part 3 | `B4A4A_PLAN.md`, "Part 3": live Events, backlog, the Dashboard. Its plan predates slice 3: revise it | Waits for slice 3 |
 | 5 | B4a-4a part 4 | `B4A4A_PLAN.md`, "Part 4": CLI streaming | |
 | 6 | B4a-4b | Relay, Directives, interrupts: W12, W13, R22 provenance, inbound W02, W03, W04 | |
@@ -36,22 +42,9 @@ In this order. A slice starts when the one before it is pushed; planning ahead i
 | 11 | B4b | The inventory's remaining PARTIAL and BLOCKED rows (STATUS, open decision 4) | |
 | 12 | P3 final review | The whole of P3 against `m1/SPEC.md`. Ends with a report. The merge into `bulletin` is Pranay's | |
 
-## Owner decisions (2026-12-29)
+## Owner decisions
 
-- **OD-1. The R22 defaults are confirmed.** A delivery that comes too late, after the sender's own
-  session or credential has expired, is dropped. Its evidence is kept for at most 24 hours.
-- **OD-2. On linked Channels, Updates written by a Person are readable by anyone allowed to read Updates
-  there.** They are attributed by verified native identity, never by login alone.
-- **OD-3. An agent's Updates stay readable after its execution ends.**
-- **OD-4. P2R-2: contributors cannot start agent runs in M1.**
-- **OD-5. H23, `GET /api/accounts`, stays permanently denied on linked Channels in M1.**
-- **OD-6. New slice B4a-4d, before Package 5:** Switchboard's MCP tools for managed agents, without writing
-  their credential to disk.
-- **OD-7. The B4a-4a plan:** routine audit rows are kept 14 days and the rest 90; 40% of the frame budget per
-  owner; 30 s batches; four parts; the Dashboard changes in part 3; MCP tools off until B4a-4d. At most
-  5,000 touched files on linked Channels, oldest dropped.
-
-Earlier rulings are in `m1/STATUS.md`, the plans in `m1/p3/` and the notes (R10 to R23).
+In `m1/DECISIONS.md` (OD-1 to OD-7 so far). Do not copy them here.
 
 **For whoever plans slice 3.** OD-2 and OD-3 say who may read these Updates. What they leave open is a
 question for Pranay, not a design choice. Known so far:

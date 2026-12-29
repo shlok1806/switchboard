@@ -2,46 +2,67 @@
 agent-events.py and tools/run-gate.py. Only those scripts write the evidence folder: agent-guard.py
 refuses the overseer and the builder any command that names it."""
 
+import contextlib
+import fcntl
 import fnmatch
+import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 LOGS = os.path.realpath(os.path.expanduser(os.environ.get("M1_LOGS_DIR", "~/code/m1-logs")))
 EVIDENCE = os.path.join(LOGS, ".evidence")
-# Records of a slice. A commit that changes only these needs no new gate or review.
-RECORDS = ("m1/STATUS.md", "m1/OVERSEER.md", "m1/p3/P3_LOG.md", "m1/p3/P3_IMPLEMENTATION_NOTES.md", "m1/p3/*_PLAN.md")
+# Records of a slice. A commit that changes only these needs no new gate or review, and editing
+# them does not disturb a gate or a review that is running.
+RECORDS = ("m1/STATUS.md", "m1/OVERSEER.md", "m1/DECISIONS.md", "m1/p3/P3_LOG.md",
+           "m1/p3/P3_IMPLEMENTATION_NOTES.md", "m1/p3/*_PLAN.md")
 FROZEN_AT = "0bfb31f"
 R16 = "worker/test/managed-registration.test.ts"
 
 
 def git(*args: str) -> str | None:
     out = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=60)
-    return out.stdout.strip() if out.returncode == 0 else None
+    return out.stdout.rstrip("\n") if out.returncode == 0 else None
 
 
 def lines(*args: str) -> list[str]:
     return [line for line in (git(*args) or "").splitlines() if line]
 
 
+def is_record(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, r) for r in RECORDS)
+
+
+def dirty() -> list[str]:
+    """Uncommitted files, records aside."""
+    return [f for f in (line[3:] for line in lines("status", "--porcelain", "-uall", "--no-renames"))
+            if not is_record(f)]
+
+
 def frozen_tests() -> list[str]:
-    import re
     return [f for f in lines("ls-tree", "-r", "--name-only", FROZEN_AT, "worker/test", "cli", "dashboard")
             if re.search(r"\.test\.|/test/", f) and f != R16]
+
+
+def base() -> str:
+    """The pushed commit that the unpushed ones start from: where the slice begins."""
+    unpushed = lines("rev-list", "HEAD", "--not", "--remotes=origin")
+    return git("rev-parse", f"{unpushed[-1]}^" if unpushed else "HEAD") or ""
 
 
 def same_code(a: str, b: str) -> bool:
     """Whether two commits differ only in the slice's records."""
     out = git("diff", "--name-only", "--no-renames", a, b)
-    return out is not None and all(any(fnmatch.fnmatch(f, r) for r in RECORDS) for f in out.splitlines() if f)
+    return out is not None and all(is_record(f) for f in out.splitlines() if f)
 
 
 def append(kind: str, record: dict) -> None:
     os.makedirs(EVIDENCE, exist_ok=True)
     with open(os.path.join(EVIDENCE, f"{kind}.jsonl"), "a") as out:
-        out.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}) + "\n")
+        out.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "at": time.time(), **record}) + "\n")
 
 
 def records(kind: str) -> list[dict]:
@@ -67,9 +88,33 @@ def missing(commit: str) -> list[str]:
     if not review:
         todo.append("no security-reviewer has finished on this code")
     elif review["verdict"] != "GO":
-        todo.append(f"its last security review ended with {review['verdict']} ({review['report']})")
+        todo.append(f"its last security review ended with {review['verdict']} (open {review['report']} with Read)")
     return todo
 
+
+# ---- plans -------------------------------------------------------------------------------------
+
+def digest(plan: str) -> str | None:
+    try:
+        with open(os.path.join(ROOT, plan), "rb") as text:
+            return hashlib.sha256(text.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def plan_problem(plan: str) -> str | None:
+    """Why a builder may not start on this plan yet."""
+    last = next((r for r in reversed(records("plans")) if r.get("plan") == plan), None)
+    if not last:
+        return f"no plan-critic has finished on {plan}"
+    if last["verdict"] != "READY":
+        return f"the last plan-critic ended with {last['verdict']} on {plan}"
+    if last["digest"] != digest(plan):
+        return f"{plan} changed after the plan-critic called it ready"
+    return None
+
+
+# ---- who is working ----------------------------------------------------------------------------
 
 def state(name: str) -> dict:
     try:
@@ -85,3 +130,37 @@ def save_state(name: str, value: dict) -> None:
     with open(path + ".new", "w") as out:
         json.dump(value, out)
     os.replace(path + ".new", path)
+
+
+@contextlib.contextmanager
+def changing(name: str):
+    """Reads a state, lets the caller change it and saves it, one process at a time."""
+    os.makedirs(EVIDENCE, exist_ok=True)
+    with open(os.path.join(EVIDENCE, f"{name}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        value = state(name)
+        yield value
+        save_state(name, value)
+
+
+WORKING = f"working-{os.path.basename(ROOT)}"
+GATE = f"gate-{os.path.basename(ROOT)}"
+CLEAR = "python3 -I .claude/hooks/agent-events.py --clear"
+
+
+def working(*kinds: str) -> list[str]:
+    """Agents at work in this tree, from any session. One that only reads is forgotten after two
+    hours, should its end have gone unrecorded. A builder never is: only Pranay can say it is gone."""
+    now = time.time()
+    return sorted({a["kind"] for a in state(WORKING).values() if a["kind"] in kinds
+                   and now - a["since"] < (60 if a.get("asked") else 7200 if a["kind"] != "builder" else float("inf"))})
+
+
+def gate_running() -> bool:
+    try:
+        os.kill(int(state(GATE)["pid"]), 0)
+        return True
+    except (KeyError, ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        return True

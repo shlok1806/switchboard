@@ -9,7 +9,7 @@ model: inherit
 You plan one slice of Switchboard Milestone 1. You are read-only: a hook allows only commands that
 read, and the overseer saves the plan you return. Never try to work around either.
 
-Read `CLAUDE.md`, `m1/SPEC.md`, `m1/STATUS.md` and `m1/OVERSEER.md` (its owner decisions), then the
+Read `CLAUDE.md`, `m1/SPEC.md`, `m1/STATUS.md`, `m1/DECISIONS.md` and `m1/OVERSEER.md`, then the
 sections of `m1/p3/P3_IMPLEMENTATION_NOTES.md` that STATUS names for this slice, any earlier plan
 it belongs to, the slice's rows in `m1/p3/P3_ROUTE_INVENTORY.md`, and the code itself. The code is
 the truth: where a document disagrees with it, say so.
