@@ -6,12 +6,12 @@ Read `m1/STATUS.md` first: current state, next slice and open decisions. Read on
 sections of `m1/p3/P3_IMPLEMENTATION_NOTES.md` it points to, not the whole file.
 
 ## Branches (never break these)
-- Never commit to, push to or merge into `main`. A hook in `.claude/settings.json` blocks
-  pushes to `main`. `bulletin` is the integration branch; work happens on feature branches.
+- Never commit to, push to or merge into `main`. `bulletin` is the integration branch; work happens
+  on feature branches. A hook in `.claude/settings.json` blocks pushes to `main` and `bulletin`,
+  force pushes, deleting a remote branch, pull request merges and deploys. Only Pranay does those.
 - `bulletin` stays separate from `main` until it is publishable after rigorous testing. Nothing of
   ours goes to `main`, and `main` is pulled into `bulletin` only when Pranay asks.
-- Push only `bulletin` and `bot/m1-*` feature branches. No force pushes, no PRs, no deploys,
-  no production data. Pushes use the gh account `pranaykarpuram`.
+- Push only `bot/m1-*` feature branches. No force pushes, no PRs, no deploys, no production data. Pushes use the gh account `pranaykarpuram`.
 - P3_NO_MERGE: never merge Package 3 (`bot/m1-p3-*`) into `bulletin` without Pranay's approval.
 - Never read `.dev.vars` and never print secrets or tokens.
 
@@ -34,7 +34,10 @@ sections of `m1/p3/P3_IMPLEMENTATION_NOTES.md` it points to, not the whole file.
 | `worker` | `npm run lint`, `npm run typecheck`, `npx vitest run` (one file: `npx vitest run test/<file>`) |
 | `cli` | `npm run lint`, `npm run typecheck`, `npm test` (builds first) |
 | `dashboard` | `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run shots` (253 headless screenshots) |
-| hooks | `python3 -I .claude/hooks/test_block_main_push.py`, `python3 -I .claude/hooks/test_readonly_bash.py` |
+| hooks | `python3 -I .claude/hooks/test_block_main_push.py`, `python3 -I .claude/hooks/test_readonly_bash.py`, `python3 -I .claude/hooks/test_agent_guard.py` |
+
+`python3 -I .claude/tools/run-gate.py <slice>` runs all of it on a commit, with the D5 check, and
+records the result. Run the Dashboard's tests alone: beside another suite they fail on load time.
 
 Write gate logs to `~/code/m1-logs/<slice>/`. A package is not complete until its full gate
 passes and an independent review passes.
@@ -53,5 +56,9 @@ passes and an independent review passes.
 - Review each slice with a fresh read-only `security-reviewer` subagent before pushing or
   merging. Verify a finding before fixing it.
 - `/finish-slice <slice> [commit id]` runs the whole close-out; only Pranay starts it.
+- `claude --agent overseer` runs the rest of Package 3 from `m1/OVERSEER.md`: plan, critique, build,
+  gate, review, record, push. Pranay has authorised it to close slices by following the steps in
+  `.claude/skills/finish-slice/SKILL.md`, on `bot/m1-*` branches only. It stops and asks as
+  `.claude/agents/overseer.md` says. `.claude/hooks/agent-guard.py` holds each agent to its role.
 - Another Claude session may share a worktree. Coordinate before editing shared files, and
   never use bare `git stash`.
