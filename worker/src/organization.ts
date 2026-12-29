@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { PersonName } from "../../shared/src/index";
+import { MAX_HISTORY_PAGE, type PersonName } from "../../shared/src/index";
 import type {
   AdminAuditRecord,
   AgentConstraints,
@@ -64,6 +64,12 @@ import { SPAWN_RESERVATION_TTL_MS, SpawnReservations, type StoredSpawnReservatio
 import { type LeaseSubject, leaseSubject, STREAM_ACTION_DENIED, type StreamLease } from "./stream-lease";
 
 const DAY = 86_400_000;
+/** The verified writer of a stored Update, and for an agent the Agent ID that the Event names. */
+export type UpdateAuthor =
+  | { kind: "execution"; executionId: string; agentId: string }
+  | { kind: "person"; personId: string };
+/** A full page of Updates and its lookahead row, each by another author. */
+export const MAX_UPDATE_AUTHORS = MAX_HISTORY_PAGE + 1;
 export interface ChannelAuthorization {
   actor: PersonActor | { token: string };
   action: string;
@@ -71,8 +77,13 @@ export interface ChannelAuthorization {
   generation: number;
   requestId: string;
   targetExecutionId?: string;
-  /** Stored Event timestamp; historical attribution must belong to the current execution. */
+  /** Stored Event timestamp. An Event without a stamp must belong to the author's current execution. */
   eventAt?: number;
+  /**
+   * Who wrote some stored Updates, as their stamps say; only for `history.authors`. `all` refuses the
+   * whole check when one of them is hidden.
+   */
+  authors?: { list: readonly UpdateAuthor[]; all: boolean };
   credentialExpiresAt?: number;
 }
 interface State {
@@ -128,6 +139,23 @@ export interface AuditPosition {
 
 function text(value: unknown, max = 200): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= max;
+}
+/** Whether this is the one check that may name authors, with a well-formed list of them. */
+function validAuthors({ action, resource, authors }: ChannelAuthorization): boolean {
+  return (
+    action === "channel.update.read" &&
+    resource?.operation === "history.authors" &&
+    resource.targetId === "authors" &&
+    typeof authors?.all === "boolean" &&
+    Array.isArray(authors.list) &&
+    authors.list.length >= 1 &&
+    authors.list.length <= MAX_UPDATE_AUTHORS &&
+    authors.list.every((author: Partial<Record<string, unknown>> | null) =>
+      author?.kind === "execution"
+        ? text(author.executionId, 500) && text(author.agentId, 500)
+        : author?.kind === "person" && text(author.personId, 500),
+    )
+  );
 }
 function orgRole(value: unknown) {
   return value === "owner" || value === "admin" || value === "member";
@@ -2214,18 +2242,64 @@ export class Organization extends DurableObject<Env> {
       ].includes(input.action)
     )
       return { ok: false as const, status: 403 as const, reason: "read_action_required", policyRevision: 0 };
-    const result = this.channelDecision(input, verified);
-    if (!result.ok || PRIVATE_ACTIONS.includes(input.action))
+    const { authors } = input;
+    if ((authors || input.resource?.operation === "history.authors") && !validAuthors(input))
+      return { ok: false as const, status: 403 as const, reason: "invalid_authors", policyRevision: 0 };
+    const audit = (allowed: boolean, reason: string, revision: number) =>
       this.audit(
         verified ?? ("token" in input.actor ? undefined : input.actor),
         input.action,
         input.resource,
-        result.ok,
-        result.ok ? "private_read_authorized" : result.reason,
-        result.policyRevision,
+        allowed,
+        reason,
+        revision,
         input.requestId,
       );
-    return result;
+    const result = this.channelDecision(input, verified);
+    if (!result.ok || PRIVATE_ACTIONS.includes(input.action))
+      audit(result.ok, result.ok ? "private_read_authorized" : result.reason, result.policyRevision);
+    // The reader comes first: a refused one learns nothing about any author.
+    if (!result.ok || !authors) return result;
+    const admitted = this.#admittedAuthors(input, authors.list);
+    const { policyRevision } = result;
+    if (admitted.length < authors.list.length) {
+      // The one trace of a hidden author, also when the reader still gets the rest of the page.
+      audit(false, "author_hidden", policyRevision);
+      if (authors.all) return { ok: false as const, status: 403 as const, reason: "author_hidden", policyRevision };
+    }
+    return { ok: true as const, value: { ...result.value, authors: admitted }, policyRevision };
+  }
+
+  /**
+   * The positions of the authors whose Updates anyone allowed to read Updates here may read. Call only
+   * in the same synchronous step as the reader's decision, after channelDecision has tied the resource
+   * to its Channel. How long an answer holds never depends on the author.
+   */
+  #admittedAuthors({ resource, targetExecutionId }: ChannelAuthorization, list: readonly UpdateAuthor[]): number[] {
+    const members = this.load()?.workspaceMembers[resource.id] ?? {};
+    const page =
+      targetExecutionId === undefined
+        ? undefined
+        : this.identityRow<AgentExecution>("executions", targetExecutionId)?.principalId;
+    const admits = (author: UpdateAuthor): boolean => {
+      // A membership of any status: a Person's Updates outlive their leaving (OD-12).
+      if (author.kind === "person") return targetExecutionId === undefined && Object.hasOwn(members, author.personId);
+      const execution = this.identityRow<AgentExecution>("executions", author.executionId);
+      if (
+        !execution ||
+        execution.workspaceId !== resource.id ||
+        execution.legacyChannel !== resource.channel ||
+        execution.legacyAgentId !== author.agentId ||
+        // An agent's own page shows only the registered agent it belongs to now (OD-21).
+        (targetExecutionId !== undefined && execution.principalId !== page)
+      )
+        return false;
+      // Only revoking the agent for good hides what it wrote (OD-11): not the end of a run, its
+      // grant, `disabled`, nor its owner leaving.
+      const principal = this.identityRow<AgentPrincipal>("principals", execution.principalId);
+      return principal?.organizationId === resource.organizationId && principal.status !== "revoked";
+    };
+    return list.flatMap((author, position) => (admits(author) ? [position] : []));
   }
 
   /** Trusted internal authority protocol; SUB is eligibility, never content or control.

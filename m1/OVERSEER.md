@@ -141,3 +141,18 @@ Those for B4a-4a part 2 are in this file's version of M1-P3-98.
 | 2026-12-29 | The critic's notes 1 to 6 go to the builder with the plan, without a fourth version | The critic said READY and asked for exactly that; none changes who sees what |
 | 2026-12-29 | One builder for the whole plan | The plan says not to split it: Task numbers must not be shown before the filter is closed |
 | 2026-12-29 | The question on the status comment is asked with the next batch | Nothing in slice 3 or part 3 depends on it |
+
+## Since the last full rewrite of this file (2026-12-29, slice 3 built)
+
+- **Step now: 5 is done, 6 waits.** The builder's work is checked and committed as M1-P3-100. Checked by the overseer: the whole source
+  diff; the diff of the two existing test files (only added lines, and one import); all 63 lines of `mutants.log` are CAUGHT; logs
+  1, 19a, 22, 28 and 31b opened, and in each the named test failed because of the mutation; the new tests read, except the last few.
+- **Flaky test, to be understood before the gate.** `managed-stream-acks.test.ts` (B4a-4a part 2, not frozen) failed once in three full
+  worker runs of the builder, with "no socket". The same file failed 3 of 36 runs under load on a copy of `b6c9e77`, without this
+  slice, and 0 of 36 with it (`builder-flaky-ack-test.log`). So this slice did not bring it in; the cause is not shown yet. Next: one
+  `builder` finds and proves the cause, and fixes the code or the fixture in a commit of its own (M1-P3-101). No expectation may
+  change. Attempt 1.
+- **Accepted differences from the plan:** `admit` gets only rows not on the page yet; a list for an agent's own page never admits a
+  Person; about 380 added source lines, not 260; a malformed list is refused as `invalid_authors` with no audit row. None changes who sees what.
+- **For part 3's first step:** measured locally, a page of 1,000 Updates with 200 old ones among them took 1.3 to 2.0 s and could already
+  answer 404 (notes, "Update visibility").

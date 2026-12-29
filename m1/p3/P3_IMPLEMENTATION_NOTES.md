@@ -2968,3 +2968,60 @@ There was no fix to the code or the tests, so there was no second review.
 **One failed gate before it, and its cause** (`gate-1229-110853-2d926c2-6378/`, same commit). Every step exited 0 and D5 was clean. The runner refused the three `--explained` reasons because they did not name `bbff1dc`, the last commit gated on other code. Only the reasons were reworded.
 
 **Still not verified:** that output gates hold an ack until the write is durable; the memory figures behind OD-8, which are calculations; and the real Organization answering `permit_expired` or `scoped_execution`, which a test feeds to the Channel instead.
+
+### Update visibility
+
+Plan: `m1/p3/UPDATE_VISIBILITY_PLAN.md`, with OD-2, OD-3, OD-10 to OD-14 and OD-16 to OD-21. On a linked Channel, a Person's Updates and an ended agent's Updates are now readable by anyone the history admits, and only readers who may read Tasks see which Task an Update is about.
+
+**The stamp.** Each Update posted on a linked Channel gets a row in the new Channel table `managed_update_sources`, in the same transaction: the Event's ID, the Workspace, and the verified writer (a Person ID, or an execution ID). It holds no login, credential or text. It comes from the subject the permit was issued to, never from the body or the login. Reads never create the table, and nothing clears it. Code: `worker/src/managed-update-sources.ts`.
+
+**The rules for one Update,** the same for the history and an agent's own page (`managedUpdateReads`):
+1. The caller's own filters come first.
+2. No stamp: today's rules, unchanged. A Person's Update is hidden, an addressed one too, an agent's needs its running execution, and no Task number is shown. There are two kinds of these: Updates from before this slice (OD-10), and Updates written while the Channel was unlinked (OD-17, ADR 0055). One thing did change for them: the Task filter no longer returns them to a reader who may not read Tasks (OD-20).
+3. A stamp: its Workspace must be the one bound now, and its kind must match the Event's author. Otherwise it is hidden, and never falls back to rule 2.
+4. The Organization must admit the author. A Person needs a membership row in the Workspace, of any status. An execution must be of this Workspace, Channel and Agent ID, and its agent not revoked for good. On an agent's own page it must also be the same registered agent as the one running now.
+5. An addressed Update names its addressees. The Task number is there only for a reader who may read Tasks, and nothing marks that it was left out.
+
+**The checks.** A constituent of the executor may now carry `shared` checks: `open` once, `admit` once for each window, `release` once for the rows still on the page. All use the executor's own check, so every fence applies, and their deadlines bind the whole read even if the rows are dropped. `createManagedQuery` freezes the part, so it cannot be replaced after registration.
+- `history.authors`: `channel.update.read` with a list of 1 to 1,001 authors. The reader is decided first, and a refused reader is told nothing about any author. At release, one hidden author refuses the whole list, and the page is a 404.
+- `history.task`: `task.read` for all Task numbers at once. Under a Task filter it is asked before any Event is read. A refusal gives the same empty page for every number.
+- Rows with a stamp are not pinned: a pin needs a running execution.
+
+**What an administrator sees in the audit log when an author is hidden.** One row with decision `deny`, action `channel.update.read`, reason `author_hidden` and target `authors`, and the **reader** as its actor. It looks like a refusal, but the reader did get the page, only without those Updates. The one exception is a page refused at release, which is a 404 and writes the same row, once. Rows are merged with a count, so there is at most one a minute for each reader and Workspace, and they are kept for 90 days. The row does not say which author was hidden. A reader without `task.read` who meets a Task number or uses the filter leaves an ordinary denial of `task.read`, merged the same way. A normal read writes nothing.
+
+**Cost of one history page.** 6 checks, plus 1 for each window with stamped Updates, plus 1 at release, plus 2 if a Task number or filter is involved, plus 2 for each row still checked one by one (wakes, presence, old Updates of running agents).
+- Counted by a test: exactly 1,000 Updates cost 8 checks, or 10 when one names a Task, for 3 authors and for 300 alike.
+- Measured on this Mac with a real Organization and Channel, five reads each by a Person and by an agent (`~/code/m1-logs/update-visibility/builder-timing.log`). A local time proves nothing about production.
+
+| Page of 1,000 Updates | Checks | Time | Answer |
+|---|---|---|---|
+| All with a stamp, 3 authors | 10 | 131 to 165 ms | 200 |
+| All with a stamp, 300 authors | 10 | 148 to 163 ms | 200 |
+| All with a stamp, 1,000 authors | 10 | 158 to 220 ms | 200 |
+| 50 of them old | 110 | 552 to 721 ms | 200 |
+| 100 of them old | 210 | 843 to 986 ms | 200 |
+| 200 of them old | 410 | 1,254 to 2,015 ms | 200 or 404 |
+| 500 of them old | 1,010 needed; it stopped at 616 to 931 | over 2,000 ms | 404 |
+| All old, none with a stamp | 2,006 | 1,746 to 2,002 ms | 200 |
+
+In all but the last row the Organization also held the other authors' runs, up to 500 of them. Each check of an old Update searches those runs, so it is slower there than in the last row.
+
+A page is a 404 once more than 2,000 ms have passed since its first check (a fence that was there before). So a page with a few hundred old Updates, wakes or presence Events can still fail. OD-23 deals with that before live Events are built. This slice makes it rarer, because new Updates no longer cost two checks each.
+
+**In the Dashboard, until part 3.** Its code did not change. A Task's page now shows Updates about it when it is opened or loaded again. A Person's Update has no login, so its name is empty in most places, and in two places the Dashboard shows the word "undefined": the heading of such a group under "By Agent" (`dashboard/src/views/ActivityView.tsx:46` makes the key, `:474` the heading), and the label for screen readers of a row in "Last on the Channel" (`dashboard/src/views/NowView.tsx:322`, `:328`). **This corrects "Names" in section 1 of the plan**, which says only that the name is empty. `components/domain/log.tsx:187` would do the same for an Interrupt, but a linked Channel shows no Verdicts. Checked by reading, not in a browser.
+
+**Differences from the plan**
+- `release` returns the checks of all shared parts between the per-row checks and the constituents, as planned. `admit` is given only the rows that are not on the page yet, so a repeated row can never lose its release check.
+- On an agent's own page a list with a Person in it does not admit that Person. The page never asks for one.
+- The estimate was about 260 source lines. It is about 380 added lines, many of them comments.
+
+**For later slices**
+- **Part 3:** live and backlog Events must use `managedUpdateReads`, with its author rule and its Task rule. Give a Person's Update a name (OD-18), which also ends the two "undefined" above. The "Revoke for good" dialog (`dashboard/src/org/views.tsx:483`) does not say that all of the agent's Updates then disappear for everyone.
+- **B4a-4c:** `wake.capped` makes the Channel write an Update for an agent (`worker/src/wakes.ts:64`) outside this write path. It is closed on linked Channels. The slice that opens it must add the stamp, or those Updates vanish when the run ends.
+- **B4a-4d:** `actorName` in `cli/src/mcp-server.ts:173-174` returns `actor.person`, which a Person's Update on a linked Channel does not have.
+- **B4a-6:** an agent's Update is readable only while its execution's row and its principal's row exist. Nothing deletes them today, but registration is refused at `MANAGED_RECORD_CAP` executions. Pruning them would undo OD-3.
+- **The memory notes slice (OD-15):** `GET /api/memory` returns notes with their Task number, and filters by Task, without asking for `task.read`. The agent's own page does ask.
+
+**Tests.** New `worker/test/managed-update-visibility.test.ts` (52) and `dashboard/test/task-updates.test.tsx` (1). Four more in `managed-query-executor.test.ts` and one more in `managed-projections.test.ts`. No existing expectation changed.
+
+**Mutations** (`~/code/m1-logs/update-visibility/mutants.log`, one log each). In a scratch copy of the tracked and new files, beside an unmutated control that passed. 63 checks: the 36 of the plan with their variants, the ones the plan's critic asked for (an off-page author asked about at release, an old addressed Update shown, the frozen part, two audit rows for one refusal), and four more. Each fails the test it names. One survived at first: the test for a shared check's deadline (mutation 26) moved the clock too early, where another fence also refused. The test was corrected and the mutation run again; the first log is kept as `mutant-26-first-survived.log`.

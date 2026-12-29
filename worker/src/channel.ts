@@ -29,6 +29,7 @@ import {
 } from "./managed-query-registry";
 import { appendManagedOutcome, MANAGED_OUTCOME_TTL_MS } from "./managed-retention";
 import { managedSummary } from "./managed-summary";
+import { ManagedUpdateSources, managedUpdateReads } from "./managed-update-sources";
 import { parseSince } from "./mcp/since";
 import { POLICY_INVALIDATION_PATH, policyInvalidation } from "./policy-invalidation-protocol";
 import { commitRegistration, RegistrationEffects, RegistrationRefused } from "./registration-commit";
@@ -1557,6 +1558,18 @@ export class Channel extends DurableObject<Env> {
           const query = selection
             ? { after: 0, limit: selection.limit + 1, wakes: false }
             : managedHistoryQuery(url.searchParams);
+          const wanted = (event: ChannelEvent) =>
+            (selection?.agent === undefined ||
+              (event.actor.kind === "agent" && event.actor.agentId === selection.agent)) &&
+            (selection?.task === undefined || event.task === selection.task) &&
+            (!query.wakes || event.type === "wake");
+          const updates = managedUpdateReads({
+            sql: this.ctx.storage.sql,
+            input,
+            event: (row) => rowToEvent(row as EventRow),
+            wanted,
+            tasks: selection?.task === undefined ? "show" : "filter",
+          });
           // Explicit exhaustion uses an empty SQL window, never a short window.
           constituents.push({
             id: "events",
@@ -1568,34 +1581,34 @@ export class Channel extends DurableObject<Env> {
               wakesOnly: query.wakes,
               limit: query.limit,
             },
+            shared: updates.shared,
             projection: {
               id: "stored-event",
               project: async (row, context) => {
                 const event = rowToEvent(row.value as EventRow);
-                const projected = managedStoredEvent(event);
-                if (
-                  selection &&
-                  ((selection.agent !== undefined &&
-                    (event.actor.kind !== "agent" || event.actor.agentId !== selection.agent)) ||
-                    (selection.task !== undefined && event.task !== selection.task))
-                )
-                  return null;
-                if (!projected || (query.wakes && projected.type !== "wake") || event.actor.kind !== "agent")
-                  return null;
-                const association = this.managedAssociation(event.actor.agentId);
-                if (association?.active !== 1) return null;
-                const check: ChannelAuthorization = {
-                  ...input,
-                  action: "agent.view",
-                  targetExecutionId: association.executionId,
-                  eventAt: Date.parse(event.at),
-                  resource: { ...input.resource, targetId: event.actor.agentId, operation: "history.author" },
-                };
-                const allowed = await context.check(check);
-                context.boundary();
-                const latest = this.managedAssociation(event.actor.agentId);
-                if (!allowed || latest?.active !== 1 || latest.executionId !== association.executionId) return null;
-                context.onRetain(() => pinTarget(check));
+                if (!wanted(event)) return null;
+                const update = updates.find(event.id);
+                const projected = update === undefined ? managedStoredEvent(event) : update;
+                if (!projected) return null;
+                // An Update with a stamp had its author checked for the whole window, and will again at
+                // release. It is never pinned: a pin needs a running agent, and its run may be over.
+                if (update === undefined) {
+                  if (event.actor.kind !== "agent") return null;
+                  const association = this.managedAssociation(event.actor.agentId);
+                  if (association?.active !== 1) return null;
+                  const check: ChannelAuthorization = {
+                    ...input,
+                    action: "agent.view",
+                    targetExecutionId: association.executionId,
+                    eventAt: Date.parse(event.at),
+                    resource: { ...input.resource, targetId: event.actor.agentId, operation: "history.author" },
+                  };
+                  const allowed = await context.check(check);
+                  context.boundary();
+                  const latest = this.managedAssociation(event.actor.agentId);
+                  if (!allowed || latest?.active !== 1 || latest.executionId !== association.executionId) return null;
+                  context.onRetain(() => pinTarget(check));
+                }
                 if (!selection || !cursors) return projected;
                 const cursor = await cursors.encode(scope.binding, selection, projected.seq);
                 context.boundary();
@@ -2850,6 +2863,8 @@ export class Channel extends DurableObject<Env> {
         retry = new ManagedUpdateBudgets(this.ctx.storage.sql).consume(executionId);
         if (!retry && caller)
           answer = this.#postUpdate(caller, text, task as number | undefined, to, (event) => {
+            // Who wrote it, from the verified subject only: never the body, the login or the Event.
+            new ManagedUpdateSources(this.ctx.storage.sql).record(event.id, input.resource.id, verified);
             // Pin potential recipients at the original permitted commit. Relay still
             // decides relevance later; this evidence never admits a delivery itself.
             // Execution sources remain suppressed until their credential-generation

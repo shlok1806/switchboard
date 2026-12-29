@@ -72,6 +72,7 @@ export function createManagedQuery<T>(plan: QueryPlan<T>): QueryPlan<T> {
     Object.freeze(part.authorization);
     Object.freeze(part.page);
     Object.freeze(part.projection);
+    Object.freeze(part.shared);
     Object.freeze(part);
   }
   Object.freeze(plan.scope.authorization.resource);

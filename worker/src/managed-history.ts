@@ -37,7 +37,8 @@ export function managedHistoryQuery(params: URLSearchParams): ManagedHistoryQuer
 
 /** Project before pagination/cursors. No delivery/Directive reference IDs in Wakes. */
 export function managedStoredEvent(event: ChannelEvent) {
-  // Historical login-only Persons and system actors have no enrolled execution.
+  // Only for Events without a stamp (managed-update-sources.ts). A Person's is known by login alone
+  // and system actors have no enrolled execution, so both stay hidden (OD-10, OD-17, ADR 0055).
   if (event.actor.kind !== "agent") return null;
   if (event.type === "wake")
     return {

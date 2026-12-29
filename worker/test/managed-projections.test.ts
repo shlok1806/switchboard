@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelEvent, Person } from "../../shared/src/domain";
-import { safePerson, safeSharedEvent } from "../src/managed-projection";
+import { safePerson, safeSharedEvent, safeUpdate } from "../src/managed-projection";
 
 describe("managed shared projection preparation", () => {
   it("constructs Persons by allowlist without copying account or future fields", () => {
@@ -58,5 +58,37 @@ describe("managed shared projection preparation", () => {
         payload: { text: "private-marker", to: ["alice/codex/session"] },
       } as unknown as ChannelEvent),
     ).toBeNull();
+  });
+  it("safeUpdate returns only the listed fields: addressees when there are any, the Task number only when asked", () => {
+    const event = (payload: object) =>
+      ({
+        id: "event",
+        seq: 1,
+        at: "now",
+        actor: { kind: "person", person: "private-marker" },
+        capture: "private-marker",
+        turn: "private-marker",
+        type: "update",
+        task: 7,
+        payload: { extra: "private-marker", ...payload },
+      }) as unknown as ChannelEvent;
+    const to = ["alice/codex/session" as const];
+    const author = { kind: "person" as const, personId: "person", login: "private-marker" };
+    const shown = { id: "event", seq: 1, at: "now", actor: { kind: "person", personId: "person" }, type: "update" };
+    expect(safeUpdate(event({ text: "shared", to }), author, true)).toEqual({
+      ...shown,
+      payload: { text: "shared", to },
+      task: 7,
+    });
+    const agent = { kind: "agent" as const, agentId: "alice/codex/session" as const, extra: "private-marker" };
+    const plain = safeUpdate(event({ text: "shared", to: [] }), agent, false);
+    expect(plain).toEqual({
+      ...shown,
+      actor: { kind: "agent", agentId: "alice/codex/session" },
+      payload: { text: "shared" },
+    });
+    // Nothing marks that there is a Task, or a list of nobody.
+    expect(JSON.stringify(plain)).not.toMatch(/task|"to"|private-marker/);
+    expect(safeUpdate({ ...event({ text: "shared" }), type: "directive" } as ChannelEvent, author, true)).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import type { AgentId, ChannelEvent, Task } from "../../shared/src/domain";
-import { noteFromEvent, SUMMARY_MAX_NOTES, SUMMARY_MAX_UPDATES } from "../../shared/src/index";
+import { noteFromEvent, SUMMARY_MAX_NOTES, SUMMARY_MAX_UPDATES, type SummaryUpdate } from "../../shared/src/index";
 import type { SafeAgent } from "../../shared/src/m1";
 import { ManagedReadFailure } from "./managed-channel";
 import { type SafeMemoryNote, type SafeTask, safeMemoryNote } from "./managed-projection";
@@ -9,6 +9,7 @@ import {
   managedAgentAttribution,
   managedTaskProjection,
 } from "./managed-query-attribution";
+import { managedUpdateReads } from "./managed-update-sources";
 import type { ChannelAuthorization } from "./organization";
 
 interface SummaryHost extends ManagedAttributionHost {
@@ -47,6 +48,16 @@ export function managedSummary(host: SummaryHost) {
       exhausted: rows.length === 0,
     };
   };
+  // The history shows an Agent ID's Updates whoever held it; this page only those of the registered
+  // agent it belongs to now (OD-21). The row's own task.read check below covers its Task.
+  const updates = managedUpdateReads({
+    sql,
+    input,
+    event: host.event,
+    wanted: (event) => event.actor.kind === "agent" && event.actor.agentId === target,
+    tasks: "row",
+    sameAgentAs: input.targetExecutionId ?? "",
+  });
   const constituents: ConstituentDescriptor<unknown>[] = [
     {
       id: "history",
@@ -128,23 +139,27 @@ export function managedSummary(host: SummaryHost) {
       authorization: scope("channel.update.read", "updates"),
       page: { ...page, limit: SUMMARY_MAX_UPDATES },
       readWindow: eventWindow("update"),
+      shared: updates.shared,
       projection: {
         id: "safe-summary-update",
-        project: async (row, context) => {
+        project: async (row, context): Promise<SummaryUpdate | null> => {
           const event = host.event(row.value);
+          if (event.type !== "update" || event.actor.kind !== "agent" || event.actor.agentId !== target) return null;
+          const update = updates.find(event.id);
+          if (update === null) return null;
+          // Without a stamp today's rules stay (OD-10, OD-17, ADR 0055): not addressed, and by the current run.
           if (
-            event.type !== "update" ||
-            event.payload.to?.length ||
-            event.actor.kind !== "agent" ||
-            event.actor.agentId !== target
+            update === undefined &&
+            (event.payload.to?.length || !(await agent(target, context, Date.parse(event.at))))
           )
             return null;
-          if (!(await agent(target, context, Date.parse(event.at)))) return null;
+          // Without the right to read its Task the whole Update is left out, not only the number.
           if (event.task !== undefined && !(await context.check(taskCheck(event.task)))) return null;
           return {
             seq: event.seq,
             at: event.at,
             text: event.payload.text,
+            ...(update?.payload.to ? { to: update.payload.to } : {}),
             ...(event.task === undefined ? {} : { task: event.task }),
           };
         },

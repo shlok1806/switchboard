@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ChannelEvent } from "../../shared/src/domain";
 import {
   type CandidateWindow,
   managedQueryResponse,
@@ -8,6 +9,7 @@ import {
   runManagedQuery,
 } from "../src/managed-query";
 import { createManagedQuery } from "../src/managed-query-registry";
+import { managedUpdateReads } from "../src/managed-update-sources";
 import type { ChannelAuthorization } from "../src/organization";
 
 function fixture(project?: (row: QueryRow, context: ProjectionContext) => Promise<unknown | null>) {
@@ -238,4 +240,107 @@ describe("B1q3a retained use-time fences", () => {
       if (!result.ok) expect(result.error).toEqual({ status: 404, reason: "resource_denied" });
     });
   }
+});
+
+/** The real reads of Updates in the fixture's plan: an Update whose ID starts with "stamped" has a stamp, by itself. */
+function updateReads(project: (key: string) => boolean = () => true) {
+  const f = fixture();
+  const input = f.plan.scope.authorization;
+  const stamps = (...args: unknown[]) =>
+    (JSON.parse(String(args[1])) as string[])
+      .filter((id) => id.startsWith("stamped"))
+      .map((event) => ({ event, workspace: input.resource.id, kind: "person", author: `author of ${event}` }));
+  const reads = managedUpdateReads({
+    sql: { exec: (...args: unknown[]) => ({ toArray: () => stamps(...args) }) } as unknown as SqlStorage,
+    input,
+    event: (row) => row as ChannelEvent,
+    wanted: () => true,
+    tasks: "show",
+  });
+  const [part] = f.plan.constituents;
+  if (!part) throw new Error("no constituent");
+  const projection = {
+    id: "update",
+    project: async ({ key }: QueryRow) => (project(key) ? (reads.find(key) ?? null) : null),
+  };
+  const plan = { ...f.plan, constituents: [{ ...part, projection, shared: reads.shared }] };
+  const check = f.authority.check;
+  f.authority.check = async (input) => {
+    const result = await check(input);
+    return { ...result, value: { ...result.value, authors: input.authors?.list.map((_, position) => position) } };
+  };
+  const push = (ids: string[], exhausted = false, type = "update") =>
+    f.windows.push({
+      rows: ids.map((id) => ({
+        key: id,
+        value: { id, seq: 1, at: "now", type, actor: { kind: "person", person: "alice" }, payload: { text: id } },
+      })),
+      nextInternal: exhausted ? null : `after ${f.windows.length}`,
+      exhausted,
+    });
+  const asked = () => f.calls.filter((call) => call.authors).map(({ authors }) => authors);
+  return { ...f, plan, push, asked };
+}
+
+describe("checks that many rows share", () => {
+  it("keeps a shared check's deadline when the row that needed it is dropped", async () => {
+    for (const [now, ok] of [
+      [2999, true],
+      [3000, false],
+    ] as const) {
+      const f = updateReads(() => false);
+      let time = 1000;
+      const check = f.authority.check;
+      f.authority.check = async (input) => {
+        // The check at release: by then the row is gone, and only its shared check's deadline can be late.
+        if (f.calls.length === 2) time = now;
+        const result = await check(input);
+        return input.authors ? { ...result, value: { ...result.value, deadline: 3000 } } : result;
+      };
+      f.push(["stamped"], true);
+      const result = await runManagedQuery(createManagedQuery(f.plan), f.authority, { ...f.guard, now: () => time });
+      expect(f.asked()).toHaveLength(1);
+      expect(result.ok, `at ${now}`).toBe(ok);
+      if (!result.ok) expect(result.error).toEqual({ status: 404, reason: "resource_denied" });
+    }
+  });
+
+  it("asks at release only about rows still on the page", async () => {
+    // The page takes two. One row is dropped by its projection, and one is past the end of the page.
+    const f = updateReads((key) => key !== "stamped dropped");
+    f.push(["stamped one", "stamped dropped"]);
+    f.push(["stamped two", "stamped beyond"]);
+    const result = await runManagedQuery(createManagedQuery(f.plan), f.authority, f.guard);
+    expect(result.ok).toBe(true);
+    const authors = (...ids: string[]) => ids.map((id) => ({ kind: "person", personId: `author of stamped ${id}` }));
+    expect(f.asked()).toEqual([
+      { list: authors("one", "dropped"), all: false },
+      { list: authors("two", "beyond"), all: false },
+      { list: authors("one", "two"), all: true },
+    ]);
+  });
+
+  it("makes no shared check for a window that needs none", async () => {
+    const f = updateReads();
+    f.push([]);
+    f.push(["plain"]);
+    f.push(["stamped presence"], false, "presence");
+    f.push([], true);
+    const result = await runManagedQuery(createManagedQuery(f.plan), f.authority, f.guard);
+    expect(result.ok).toBe(true);
+    expect(f.positions).toHaveLength(4);
+    // The outer scope, at the start and at release, and nothing else.
+    expect(f.calls).toEqual([f.plan.scope.authorization, f.plan.scope.authorization]);
+  });
+
+  it("cannot be replaced once the plan is registered", () => {
+    const f = updateReads();
+    const plan = createManagedQuery(f.plan);
+    const shared = plan.constituents[0]?.shared;
+    if (!shared) throw new Error("no shared checks");
+    const before = { ...shared };
+    expect(() => Object.assign(shared, { release: () => [] })).toThrow(TypeError);
+    expect(() => Object.assign(shared, { open: async () => true })).toThrow(TypeError);
+    expect({ ...shared }).toEqual(before);
+  });
 });

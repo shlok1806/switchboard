@@ -21,6 +21,8 @@ export interface SummaryUpdate {
   seq: number;
   at: string;
   text: string;
+  /** The Agents it is addressed to, on a linked Channel (OD-13). */
+  to?: AgentId[];
   task?: TaskNumber;
 }
 

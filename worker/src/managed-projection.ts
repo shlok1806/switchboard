@@ -61,6 +61,24 @@ export function safeSharedEvent(event: ChannelEvent) {
 
 /** Native attribution is supplied only after current authority admits the target. */
 export type SafeAttribution = { kind: "agent"; agentId: AgentId } | { kind: "person"; personId: string };
+
+/**
+ * An Update whose verified author the Organization has just admitted. `showTask` is the reader's right
+ * to read Tasks: without it nothing marks that the Update names one (OD-20). Its addressees are for
+ * every reader (OD-13).
+ */
+export function safeUpdate(event: ChannelEvent, author: SafeAttribution, showTask: boolean) {
+  if (event.type !== "update") return null;
+  return {
+    id: event.id,
+    seq: event.seq,
+    at: event.at,
+    actor: attribution(author),
+    type: "update" as const,
+    payload: { text: event.payload.text, ...(event.payload.to?.length ? { to: [...event.payload.to] } : {}) },
+    ...(showTask && event.task !== undefined ? { task: event.task } : {}),
+  };
+}
 export interface SafeTask {
   number: number;
   title: string;

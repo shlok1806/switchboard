@@ -3,7 +3,10 @@ import { registeredQueryPlan } from "./managed-query-registry";
 import type { ChannelAuthorization, Organization } from "./organization";
 import { AuthorityUnavailable, authorityRequest } from "./policy-permits";
 
-export type AuthorityValue = Extract<Awaited<ReturnType<Organization["authorizeChannelRead"]>>, { ok: true }>["value"];
+export type AuthorityValue = Extract<
+  Awaited<ReturnType<Organization["authorizeChannelRead"]>>,
+  { ok: true }
+>["value"] & { authors?: readonly number[] };
 export type QueryId =
   | "history"
   | "persons"
@@ -76,11 +79,26 @@ export interface CandidateWindow {
   nextInternal: string | null;
   exhausted: boolean;
 }
+/** The executor's own check: it applies the binding, revision and deadline fences to every answer. */
+export type SharedCheck = (input: ChannelAuthorization) => Promise<AuthorityValue | null>;
+/**
+ * Checks that many rows share, so that their number does not grow with the rows. Their deadlines
+ * bind the whole read, even when every row that needed them is dropped.
+ */
+export interface SharedChecks {
+  /** Once, before the first window. False: no row is read, and the constituent is empty. */
+  open?(check: SharedCheck): Promise<boolean>;
+  /** Once for each window, with its rows that are not on the page yet, before any of them is projected. */
+  admit(rows: readonly QueryRow[], check: SharedCheck): Promise<void>;
+  /** The checks to repeat at release, given the keys of the rows still on the page. */
+  release(keys: ReadonlySet<string>): readonly ChannelAuthorization[];
+}
 export interface ConstituentDescriptor<T> {
   id: ConstituentId;
   authorization: ChannelAuthorization;
   page: PageRequest;
   projection: ProjectionSpec<T>;
+  shared?: SharedChecks;
   readWindow(position: string | null, limit: number): Promise<CandidateWindow>;
 }
 export interface QueryPlan<T> {
@@ -129,6 +147,7 @@ export async function runManagedQuery<T>(
   const deadlines: number[] = [];
   const release: ChannelAuthorization[] = [];
   const rowRelease: ChannelAuthorization[] = [];
+  const sharedRelease: (() => readonly ChannelAuthorization[])[] = [];
   const retainedFences: (() => void)[] = [];
   const binding = plan.scope.binding;
   const boundary = () => {
@@ -205,6 +224,14 @@ export async function runManagedQuery<T>(
       }
       const output: unknown[] = [];
       const keys = new Set<string>();
+      const { shared } = constituent;
+      if (shared) {
+        sharedRelease.push(() => shared.release(keys));
+        if (shared.open && !(await shared.open(check))) {
+          parts.set(constituent.id, output);
+          continue;
+        }
+      }
       const positions = new Set<string>();
       let position: string | null = null;
       while (output.length < constituent.page.limit) {
@@ -213,6 +240,9 @@ export async function runManagedQuery<T>(
         const window = await wait(() => constituent.readWindow(position, limit));
         if (window.rows.length > limit) unavailable();
         consumeCandidates(window.rows.length);
+        // Before any row's own deadlines are counted, so that dropping a row cannot forget a shared one.
+        const unseen = window.rows.filter((row) => !keys.has(row.key));
+        if (shared && unseen.length > 0) await shared.admit(unseen, check);
         for (const row of window.rows) {
           boundary();
           if (keys.has(row.key)) continue;
@@ -256,7 +286,9 @@ export async function runManagedQuery<T>(
       }
       parts.set(constituent.id, output);
     }
-    for (const input of [...rowRelease, ...release, plan.scope.authorization]) if (!(await check(input))) deny();
+    const repeated = sharedRelease.flatMap((checks) => checks());
+    for (const input of [...rowRelease, ...repeated, ...release, plan.scope.authorization])
+      if (!(await check(input))) deny();
     boundary();
     for (const fence of retainedFences) fence();
     const value = plan.assemble(parts);
