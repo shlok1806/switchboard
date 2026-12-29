@@ -156,3 +156,86 @@ Those for B4a-4a part 2 are in this file's version of M1-P3-98.
   Person; about 380 added source lines, not 260; a malformed list is refused as `invalid_authors` with no audit row. None changes who sees what.
 - **For part 3's first step:** measured locally, a page of 1,000 Updates with 200 old ones among them took 1.3 to 2.0 s and could already
   answer 404 (notes, "Update visibility").
+
+## Part 3, first step: the history page (OD-23)
+
+- **Plan approved:** `m1/p3/B4A4A_3A_PLAN.md`, second version. First critic REVISE (largest Channels kept the 503; the timing test
+  measured too easy a page), second critic READY. **Not built yet:** it waits until slice 3 is pushed. Two commits, half A first.
+  Log folder `~/code/m1-logs/b4a-4a-3a/`. Not committed yet either; commit it with slice 3's records or on its own.
+- **Access:** the plan changes nobody's access. It keeps OD-2, OD-3, OD-10 to OD-14, OD-17, OD-20 and OD-21, and OD-7 already allows one
+  question about many authors.
+- **The critic's notes, for the builder with the plan:**
+  1. A page that is not full reads the table about twice, not once. Either let the new SQL say `exhausted` when it returns fewer
+     rows than `limit` (sound there; then add a line to the design record; today's SQL keeps the old rule), or correct the numbers.
+  2. Test that the admitted agents' grants shorten the deadline (B9, two grants ending within 2,000 ms at different times), with a
+     mutation that ignores them.
+  3. Stop and report also if any M1, M2 or M3 case does not answer 200 in all five reads after its decided step.
+  4. A `history.runs` answer without `runs` admits nobody, and at release withholds the page. One stub case each.
+  5. Take the latest active run first and compare its Channel afterwards, as `consentTarget` does: B3 gets "latest run elsewhere,
+     older run here", with a mutation. A `startedAt` that is not finite means "nothing inside". Update line 150 of
+     `P3_QUERY_LAYER_DESIGN.md` together with line 164.
+- **To tell Pranay in the report, what still fails:** a run ending or another policy change during a load is a 404 and the Dashboard does
+  not retry; an index still waiting for its daily budget; very large tables; more than 10,000 rows from earlier runs of resumed agents.
+- **For the live step:** the Dashboard needs a retry after a 404 caused by a policy change.
+
+The planner is at work on the live part, which becomes `m1/p3/B4A4A_3B_PLAN.md`.
+
+## Part 3, live step: `m1/p3/B4A4A_3B_PLAN.md`
+
+- First version saved; first critic REVISE. The planner is revising it. Blocking findings: a removed viewer's page was never emptied; an
+  agent recipient's own run was not checked again at send; a new sign-in button on every Channel's page, unlinked ones included, had
+  no ruling. Decided alone: **drop the button** (Persons sign in at `/#/org` and follow a new link on the Workspace page), because that
+  changes nothing for unlinked Channels.
+- **Question 2 for Pranay, not asked yet: who may see the login of a Person who has claimed a Task on a linked Channel?** Found: the
+  Task stores the claimer's GitHub login, and `GET /api/tasks` gives it to everyone who may read Tasks, a viewer too. OD-18's rule was
+  asked about Updates only. So a viewer can see "Person 1a2b3c4d" on an Update and "alice" on a Task. It is so today. Options: (a)
+  leave it, and the live `task` frame carries the same login as the read; (b) only the Dashboard hides it, while the server still sends
+  it; (c) the server gives the Person ID and the Dashboard adds the name by OD-18's rule, which needs a verified identity stored with
+  each Claim: a slice of its own. Recommended: (a) now, (c) as a later slice. **Waits for it:** the `task` frame, in the plan's build 2.
+- **Question 3 for Pranay, not asked yet: two differences from the approved Part 3.** (1) The list of agents is not sent on each
+  connection; the Dashboard reads it again instead, with the same visible result. (2) When a stream is refused one kind of frame, the
+  audit log gets one row for each connection and kind, not one a minute. Recommended: yes to both. **Waits for it:** builds 1 and 2.
+- Question 1 (the status comment on GitHub) is above, under "Questions waiting for Pranay".
+- Ask all three together, when nothing independent is left. Slice 3's gate, review and push, and the history page fix, wait for none.
+
+### Update: second version of the live step's plan
+
+- `m1/p3/B4A4A_3B_PLAN.md` now holds the planner's second version; a fresh critic is reading it. Builds: 1 Organization, 2a pump, 2b Tasks,
+  3 Dashboard data, 4 link and demo.
+- **Question 3 is now the plan's question 2, with four parts:** 2a the list of agents is not sent on each connection; 2b one audit row for
+  each connection and refused kind; 2c only Events cause a reload when too much waits; 2d the Activity line of an agent that registers
+  comes at the next load or refresh. Recommended: accept all four.
+- **Corrected, what waits:** build 2a waits for that question, build 2b (the `task` frame) for question 2 above. Builds 1, 3 and 4 wait for
+  neither, but 3 and 4 are pushed after 2a.
+
+## The status comment on GitHub: Pranay answered in the chat (2026-12-29), confirmation being asked
+
+- **Their words:** "On linked Channels, keep the GitHub status comment (status, holder, steps, history) but never include Update text,
+  including the fallback that quotes the holder's latest Update. When an existing comment is next edited, the old quote must go too.
+  Unlinked Channels stay as they are." This replaces question 1's options. It becomes an OD number once confirmed.
+- **Checked in the code (read, not run):** Update text gets into the comment at one place only, `status-comment.ts:165-170`, from
+  `latestUpdate` (anyone's, on the Task) or `holderUpdate` (the fallback). The history lines come from five `status.note` calls and hold
+  claims, releases, takeovers and pull requests, no Update text. `sync` writes the whole comment each time, so the next edit removes an
+  old quote. `lastUpdate` is also used by a Takeover's Event, which stays inside Switchboard.
+- **For its plan:** what "linked" means while a binding is being changed (no quote, to be safe); a change between building the text and
+  sending it; a Task that is never edited again keeps its old quote, to be said in the report; whether an Update should still cause
+  an edit that changes nothing visible.
+- **Asked with it:** after an unlink, may the comment quote again, Updates from the linked time included; and when to build it.
+- The live step's dialog sentence ("Copies already in a GitHub Issue comment may stay there") stays true for old comments.
+
+## State after Pranay's answers (2026-12-29)
+
+- **Rulings OD-24 to OD-27 recorded.** Questions 1, 2 and 3 above are answered; nothing waits for Pranay.
+- **The queue is now:** 3 Update visibility (step 6, gate) -> **3b the GitHub comment without Update text** (OD-24, OD-25; needs a plan, may be
+  built and pushed) -> 4 part 3, first the history page (3A), then the live step (3B) -> 5 part 4 (plan only) -> 5b memory notes (OD-15) -> **5c logins
+  on Tasks** under OD-18's rule (OD-26) -> 6 and on, as in the table.
+- **Flaky stream test: solved in one attempt,** M1-P3-101. The fixture opened a socket before the last policy push had landed, and the push
+  closed it (4403), as built. Checked by me: the diff, three traces, the forced orders (166 of 966 fail without the wait, 0 with it),
+  load runs 6 of 72 against 0 of 72. No product code, assertion or existing time limit changed.
+- **Live step's plan, second critic: REVISE,** to be revised once the gate is over. Blocking: F1, naming Persons makes the top bar show the
+  reader's own clock time beside every other Person; F2, the plan does not do what OD-27 (a) and (c) say; F3, a viewer removed while a
+  `reload` is loading keeps the page. Decided alone: F1 (a), the top bar lists nobody else on a linked Channel, as today, because that
+  shows nobody more than now. F2: **the plan must be made to do what Pranay accepted,** not the other way round: a budget kept for Events, so
+  agent and Task frames never cause a reload, and a refresh within about 10 s of a reconnect.
+- **To tell Pranay about OD-27:** (a) an agent's own stream does not get the list either; the CLI has to read it over HTTP, for part 4. (d)
+  "refresh" means the one after a reconnect; without one, the line comes when the person loads the page again.

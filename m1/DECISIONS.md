@@ -76,3 +76,22 @@ Also from Pranay's message in the chat of 2026-12-29, about order and scope:
 
 - **OD-22. Update visibility and B4a-4a part 3 may both be built and pushed.** Part 4 may be planned, not built.
 - **OD-23. Before live Events are built, the history page's failures on busy Channels (404 or 503) are fixed.**
+
+Pranay's message in the chat of 2026-12-29 about the GitHub comment, confirmed with AskUserQuestion the same day, with three further answers:
+
+- **OD-24. On linked Channels the GitHub status comment never contains Update text.** Pranay's words: "On linked Channels, keep the
+  GitHub status comment (status, holder, steps, history) but never include Update text, including the fallback that quotes the
+  holder's latest Update. When an existing comment is next edited, the old quote must go too. Unlinked Channels stay as they are."
+  Confirmed with "Confirm; quotes may return", described to them as: a comment that is never edited again keeps its old quote;
+  after an unlink the Channel is an ordinary unlinked one again, and its comments may quote Updates, ones written while it was
+  linked included.
+- **OD-25. That change is a slice of its own, built and pushed after Update visibility and before part 3** ("After Update
+  visibility").
+- **OD-26. A live Task shows the claimer's GitHub login, as the Task read does today; a later slice of its own applies OD-18's
+  stricter rule to Tasks** ("Leave it, stricter later").
+- **OD-27. Four differences from the approved part 3 are accepted** (all four chosen), in the words shown to them: (a) "After a
+  reconnect the Dashboard re-reads the list of agents instead of being sent it, so it can be up to about 10 seconds old. Every
+  policy change reconnects everybody." (b) "A stream refused a kind of update leaves one audit row per connection and kind, not one
+  a minute. The log shows when it began, not how long it lasted." (c) "When too much is waiting, only Events make a page reload.
+  With several hundred agents, an agent's state may lag some seconds." (d) "When an agent registers, its card appears at once, but
+  its line in Activity comes at the next load or refresh."
