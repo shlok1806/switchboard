@@ -17,7 +17,9 @@ Pranay approved this plan with the decisions below. Where they differ from the t
    revocation record early (tested). So a row is routine only when it is an *allowed* `channel.update.write` on
    `frame.hook`, `frame.proxy` or `agent.heartbeat`. A denial on one of those operations is kept 90 days and is
    listed with the decisions.
-2. **Part 3 is on hold** until Pranay approves a design for two gaps in managed reads. Both were confirmed at
+2. **Part 3 is on hold** until Pranay approves a design for two gaps in managed reads. *(Decided 2026-12-29, OD-2
+   and OD-3 in `m1/OVERSEER.md`: both kinds of Update must be readable. They are designed and built as a
+   slice of their own before part 3, and part 3 is then revised.)* Both were confirmed at
    `6222af6`, in the code and by running them on a linked Channel. Part 1 does not fix them.
    1. **A Person's Updates are saved but never read back.** `POST /api/updates` answers 201 and stores the Event
       with a Person as its actor. `GET /api/events` then leaves it out for everyone, its author included:

@@ -31,7 +31,8 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 - It has four parts, each reviewed before the next starts:
   1. Groundwork: audit retention and paging, the touched-file cap, the per-owner share. **Done.**
   2. The send fence, acks and inbound `proxy`.
-  3. Live Events, backlog and the Dashboard. **On hold** until Pranay approves a design (open decision 11).
+  3. Live Events, backlog and the Dashboard. **Not before** the two Update-visibility changes (decision 11) are
+     designed and built, as a slice of their own after part 2.
   4. CLI streaming.
 - The sender is the socket's verified subject (`managedSubject`), never a name in the frame.
 - Owner decisions from B4a-2 that still hold (`m1/p3/B4A2_PLAN.md`): no credentials in the URL, no caller-asserted Person, and no merge into bulletin or deploy until all of P3 is complete and Pranay approves.
@@ -53,26 +54,31 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 2. **Before any deployment:** renewal cost per open stream, a per-user stream limit, and the shared alarm. One alarm runs at a time, so a job longer than about 5 seconds can let leases lapse. That fails closed (4403, then reconnect). Also check how production retries an alarm that throws, and fix the older gap where an ordinary job that throws loses itself and the due jobs after it (notes: "B4a-2 review", finding 3).
 3. **Logged-out native sessions** keep a live stream until the session's own expiry. Sessions are stateless; membership and association are still re-checked at every renewal. This is accepted for now. Server-side session revocation would close it.
 4. **Inventory PARTIAL rows** still have no `decide()`: Organization metadata and list (N01/N02, O12, D04), bootstrap and identity facts (O01, D01–D05), and `profiles` (D06). They need explicit exemptions or decisions in B4.
-5. **The two R22 defaults** (needed by B4a-4b). Codex chose them and Pranay has not confirmed them:
-   delayed delivery fails closed once the sender's own session or credential expires, and provenance
-   is kept for at most 24 hours. Notes: "Codex defaults (R22)".
-6. **H23, `GET /api/accounts`** (B4b): build it with owner consent per field, or deny it for good. It is refused today.
-7. **P2R-2:** whether contributors may start agent runs. Only managers can today.
+5. **Closed (OD-1): the two R22 defaults** (B4a-4b) are confirmed. A delivery that comes after the sender's own
+   session or credential has expired is dropped, and its evidence is kept for at most 24 hours.
+6. **Closed (OD-5): H23, `GET /api/accounts`,** stays permanently denied on linked Channels in M1.
+7. **Closed (OD-4): P2R-2.** Contributors cannot start agent runs in M1. Only managers can.
 8. **P1R-1 / P1R-2, invitation cleanup:** expired and used invitations, and their directory routing rows,
    are never pruned. This is storage only and gives no access.
 9. **Shlok's agreement on M1 versus ADRs 0034–0036:** an Agent never acts as its Person, collaborators
    and proposals, and a lead's usage-paced queue. They came from upstream `main`.
 10. **Closed: two limits for managed hooks** (built in B4a-4a part 1). At most 5,000 touched files per agent on
     linked Channels, oldest dropped. Each owner may spend at most 40% of the Channel's frame budget.
-11. **Two gaps in managed reads** (block B4a-4a part 3; both confirmed at `6222af6`, details in the plan). They
-    need a design that Pranay approves:
+11. **Decided (OD-2, OD-3), to be built before B4a-4a part 3: two gaps in managed reads** (both confirmed at
+    `6222af6`, details in the plan). On linked Channels, a Person's Updates are readable by anyone allowed to
+    read Updates there, attributed by verified native identity, never by login alone. An agent's Updates stay
+    readable after its execution ends. Today:
     - An Update written by a Person on a linked Channel is saved, but managed reads leave it out, even for its
       author: `managedStoredEvent` returns only Events by agents.
     - An agent's Updates disappear from managed reads once its execution ends, and a new execution does not
       bring them back. They stay stored.
 
+OD-1 to OD-7 are Pranay's decisions of 2026-12-29, in full in `m1/OVERSEER.md`.
+
 ## Rules and tools
+- `claude --agent overseer` runs the remaining slices. `m1/OVERSEER.md` is its queue and restart point.
 - `CLAUDE.md` holds the branch, commit and test rules (D5) and the gate commands.
 - `.claude/agents/security-reviewer.md` is the read-only reviewer for each slice.
-- `/finish-slice` closes a slice: gate, review, record, commit, push and stop. Only Pranay starts it.
-- `.claude/settings.json` blocks every push to `main`.
+- `/finish-slice` closes a slice: gate, review, record, commit, push and stop. Only Pranay starts it; the
+  overseer follows the same steps on `bot/m1-*` branches.
+- `.claude/settings.json` blocks pushes to `main` and `bulletin`, force pushes, pull request merges and deploys.

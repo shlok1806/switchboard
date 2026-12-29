@@ -2495,7 +2495,7 @@ Hard blocker for admitting delayed control: the shared original-sender continuat
 
 ### Continued checkpoint — R22 native Directive provenance (incomplete)
 
-#### Codex defaults (R22)
+#### Codex defaults (R22) — confirmed by Pranay on 2026-12-29 (OD-1)
 
 Delayed delivery fails closed once the sender's native session/credential expires. Provenance never extends that deadline. Retention is capped at 24 hours and the native deadline, and invalidation/target execution end removes evidence. No historical login is converted into native authority. The preceding design-choice text is retained as history and RESOLVED by R22, not an outstanding owner decision.
 
