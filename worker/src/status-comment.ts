@@ -1,9 +1,11 @@
 // One status comment per Issue, edited in place (issue #2). Instead of a new
 // comment for every Claim, release or Takeover, the Issue carries one comment
 // that always shows where the Task stands: who holds it and through which Agent,
-// the Steps done, the holder's last Update and a short history. The comment's ID
-// is stored per Task; when someone deletes the comment, the next change posts a
-// new one.
+// the Steps done and a short history. On an unlinked Channel it also quotes the last
+// Update about the Task, or else the holder's. A linked Channel never writes Update
+// text there, because an Issue's readers need not be in the Workspace (OD-24); a
+// quote from before the link goes when the comment is next edited. The comment's ID is
+// stored per Task; when someone deletes the comment, the next change posts a new one.
 //
 // Writes go through the GitHub App, so the comment shows as `switchboard[bot]`
 // and its text names the Person and the Agent.
@@ -37,6 +39,11 @@ export interface StatusHost {
   sql: SqlStorage;
   tasks: Tasks;
   agents: AgentRoster;
+  /**
+   * Whether the comment may quote Updates: only while the Channel is certainly
+   * unlinked (OD-24). Ask at every render; never keep the answer.
+   */
+  quotesUpdates(): boolean;
 }
 
 /** The Person behind a holder: the Person itself, or the holding Agent's Person. */
@@ -126,13 +133,21 @@ export class StatusComments {
    * Writes the status comment of Task `number` as the Task stands now: edits the
    * stored comment, or posts one when there is none or it was deleted. Throws when
    * GitHub refuses; the caller records the failure.
+   *
+   * No `await` may come before the first `render`: the text must match the binding
+   * under which the caller was just admitted.
    */
   async sync(gitHub: GitHub, number: TaskNumber): Promise<void> {
     const task = this.host.tasks.read(number);
     if (task === null) return;
-    const body = this.render(task);
+    const quoted = this.host.quotesUpdates();
+    let body = this.render(task);
     const id = this.commentId(number);
-    if (id !== null && (await gitHub.updateComment(id, body))) return;
+    if (id !== null) {
+      if (await gitHub.updateComment(id, body)) return;
+      // The Channel may have been linked while GitHub answered: the new comment then holds no quote.
+      if (quoted && !this.host.quotesUpdates()) body = this.render(task);
+    }
     const created = await gitHub.createComment(number, body);
     this.host.sql.exec(
       "INSERT INTO status_comments (task, comment_id, history) VALUES (?, ?, '[]') ON CONFLICT (task) DO UPDATE SET comment_id = excluded.comment_id",
@@ -162,7 +177,7 @@ export class StatusComments {
       }
     }
     if (task.steps.length > 0) lines.push("", `Steps done: ${task.stepsDone} of ${task.steps.length}.`);
-    if (claim !== undefined && task.status !== "done") {
+    if (claim !== undefined && task.status !== "done" && this.host.quotesUpdates()) {
       const update = this.latestUpdate(task.number) ?? this.holderUpdate(claim.holder, task.number, claim.claimedAt);
       if (update !== undefined) {
         lines.push("", `Last Update, from ${update.by} at ${when(update.at)}:`, quote(update.text));

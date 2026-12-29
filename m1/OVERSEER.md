@@ -141,3 +141,20 @@ Those for B4a-4a part 2 are in this file's version of M1-P3-98, those for the bu
 | 2026-12-29 | 3B: on linked Channels the top bar lists nobody else, as today | A list would show the reader's own clock time beside others, and members a viewer does not see today |
 | 2026-12-29 | 3B: the design is changed to do what OD-27 says, not the other way round | Pranay accepted those words |
 | 2026-12-29 | The three observations of slice 3's review need no fix before the push | The reviewer said GO with nothing to fix. The first becomes a test in 3B, the second is defence in depth, the third is told to Pranay |
+
+## Since the refresh of this file (M1-P3-104)
+
+- **Slice 3 is pushed** (`1ff61db`). The builder of slice 3b is at work on `m1/p3/GITHUB_COMMENT_PLAN.md`, from `1ff61db`.
+- **3B's plan, third critic: REVISE, one blocking finding.** Agents, Tasks and unchanged heartbeats share one part of the output budget, so an
+  agent's state can lag on a small Channel too (Task frames carry whole Issue texts). OD-27 (c) speaks of several hundred agents only. The
+  planner is writing the fourth version: changed agents first, room kept for them, true numbers. Seven smaller points go with it.
+- **Attempts, "the plan does not do what OD-27 (c) says":** 1, third version: Events got a part of their own, which solved the reloads but not
+  the lag. 2, fourth version, under way. A third failure is a stop: ask Pranay.
+- **Slice 3b is built** (M1-P3-105). Checked by the overseer: the whole source diff, all 20 new tests, all ten lines of `mutants.log` CAUGHT, logs 1,
+  2, 4 and 6 opened, each failing in the named test because of the mutation. No existing test changed. Builder's runs: worker 2729 passed and
+  2 skipped, lint and typecheck 0. Next: the gate (`github-comment`), then the security review of `1ff61db..<HEAD>`.
+- **Question 2 for Pranay, not asked yet; nothing in 3b or part 3 waits for it. When should this older gap be fixed?** On a linked Channel, an agent that
+  ends normally keeps its Tasks held for ever: `agent.end` (`channel.ts:2991-3021`) sets it to Gone with SQL and never calls `presenceChanged`, so its
+  Claims do not turn Stale, and a Takeover answers 409 "which is not Gone". The silence check skips agents that are Gone already. Seen by the
+  builder in a test run and confirmed by me in the code. Only the same agent, resumed, can still release the Task. Options: (a) a small slice of its
+  own after part 3; (b) before part 3; (c) in B4b. Recommended: (a), before part 4, because agents that stream and claim Tasks make it common.

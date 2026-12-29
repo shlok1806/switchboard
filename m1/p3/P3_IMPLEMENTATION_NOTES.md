@@ -3040,3 +3040,39 @@ A page is a 404 once more than 2,000 ms have passed since its first check (a fen
 **Gate.** `GATE PASSED` on `9c27165` (`~/code/m1-logs/update-visibility/gate-1229-185252-9c27165-35031`): worker 2709 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 265, 253 screenshots; lint, typecheck, build and hook tests exit 0. An earlier gate, on `7413e81`, passed every step and failed only because two changed test files had no written reason yet. **D5:** 137 frozen files, 0 differ.
 
 **What this slice does not close.** The Issue's status comment on GitHub still quotes Updates on linked Channels until the next slice (OD-24). An Update by a Person written while a Channel was unlinked stays hidden once it is linked, because it has no verified identity (OD-2).
+
+### GitHub status comment without Update text
+
+Plan: `m1/p3/GITHUB_COMMENT_PLAN.md`, with OD-24 and OD-25. On a linked Channel the status comment on a Task's GitHub Issue now holds status, holder, Steps and history, and never Update text. The whole line "Last Update, from ... at ...:" goes with the quote. An unlinked Channel sends what it sent before.
+
+**The change.** `StatusComments` (`worker/src/status-comment.ts`) asks the Channel `quotesUpdates()` each time it builds the text. The Channel answers `!managedClosed()`: yes only for a complete, known, unlinked binding. Linked, pending, pending unlink, recovery required, an unknown version, or a leftover Workspace or operation all mean no quote. One condition covers the latest Update on the Task, the fallback to the holder's latest Update, and the introducing line. It is not an authorization: it can only remove text. The permits for each GitHub call are unchanged.
+
+**What the Channel writes to GitHub, and whether Update text can be in it**
+
+| Write | Where | Update text? |
+|---|---|---|
+| Status comment, quote | `StatusComments.render` | Only on an unlinked Channel. It is the only place that quotes an Update |
+| Status comment, history lines | The five `note` calls in `claims.ts`, `branches.ts` and `stale-claims.ts` | No: fixed sentences with holder, Person and pull request number |
+| Pull request title and body | `branches.ts`, `pullRequestBody` | No Update. **The summary an agent gives with `finish_task` still goes into the pull request's text, on linked Channels too.** It is not an Update, and it is outside OD-24 |
+| Issue body | `claims.ts`, the tick of a Step | No: GitHub's own body with one box ticked |
+| New Issue | `tasks.ts` | No: what the Person typed for the Task |
+| Labels and assignees | `claims.ts`, `branches.ts`, `stale-claims.ts` | No: fixed labels, logins |
+
+A Takeover still stores the last Update in its Event, inside Switchboard. What agents write on GitHub with their own tools is outside Switchboard's writes.
+
+**When the binding changes** (this is more exact than section 3.2 of the plan)
+- The text is built when the queued edit runs, not when it is queued. There is no `await` between the permit in `Claims.mirror` and the first `render()` in `sync()`, and there must never be one: that is why the text matches the binding under which the call was admitted.
+- **The accepted gap.** If the link happens after the text was handed to the GitHub client, an old quote can still arrive. The gap lasts one GitHub request, or two after a refused token, because `request()` in `worker/src/github/rest.ts` sends the same body again after a 401. Add the time to fetch the tokens. That text was built while the Channel was unlinked, so it holds no Update from after the link, and it goes at the next edit.
+- **While a link or unlink is under way** no new call starts, because the permit is refused. A call that was already admitted finishes. `sync()` can then still make its second request, `createComment`, if GitHub answered that the old comment was deleted. That second text is built again when the answer went from yes to no, so it holds no Update text.
+- An edit whose permit is refused makes `mirror()` reject, as before: `await admission` is outside its `try`. Nothing reaches GitHub, and the Update stays stored.
+- After an unlink the comment may quote any stored Update again, ones from the linked time included (OD-24).
+
+**An Update on a linked Channel still causes an edit**, although its text does not show. When comments are written may not change in this slice. The edit removes an old quote at the first Update after a link, without waiting for a claim or a Step. And skipping it safely would need a stored copy or digest of the last text sent. So a reader of the Issue may see from the "edited" time that something happened on the Task, but not what or by whom. The cost is as before: one permit and one GitHub request for each Update about a claimed Task.
+
+**Old quotes.** A comment that is never edited again keeps its old quote (OD-24). GitHub's own edit history may still show it after an edit (section 7 of the plan; not checked).
+
+**Tests.** New `worker/test/managed-status-comment.test.ts` (20). No existing test changed. It is the first test of this comment on a linked Channel, with a real Organization, Channel and permits, and GitHub replaced. Existing checks of the comment outside `worker` are in `cli/test/e2e.test.ts:989-993` and `:1511-1512`: both use an unlinked Channel, and neither looks for a quote.
+
+**Mutations** (`~/code/m1-logs/github-comment/mutants.log`, one log each). The ten of the plan, each alone in a scratch copy, between two runs of the unmutated copy that passed. Each fails the test the plan names, at the first run. The new tests were also run against the source before this slice: the six that compare the whole text on an unlinked Channel pass there too, so that text did not change.
+
+**Found on the way, not changed.** On a linked Channel, `POST /api/agents/:id/end` sets the agent to Gone directly (operation `agent.end` in `worker/src/channel.ts`) and does not tell the Claims. The agent's Claim does not turn Stale, so a Takeover answers 409 "which is not Gone". The check for silent agents skips agents that are Gone already, so it does not repair this. An agent found Gone by that check does get Stale Claims. This is older than the slice.

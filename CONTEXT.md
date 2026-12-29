@@ -238,7 +238,7 @@ A Claim whose holder is Gone. It stays held until a Person takes it over. It nev
 _Avoid_: Expired claim, abandoned task
 
 **Status Comment**:
-The one comment Switchboard keeps on each Task's Issue, edited in place: who holds the Task and through which Agent, the Steps done, the last Update and a short history. Switchboard writes it, and everything else on GitHub, as the Switchboard GitHub App.
+The one comment Switchboard keeps on each Task's Issue, edited in place: who holds the Task and through which Agent, the Steps done and a short history. On an unlinked Channel it also quotes the last Update; on a Channel linked to a Workspace it never holds Update text. Switchboard writes it, and everything else on GitHub, as the Switchboard GitHub App.
 _Avoid_: Claim comment, bot comment
 
 **Takeover**:

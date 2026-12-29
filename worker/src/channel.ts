@@ -764,7 +764,12 @@ export class Channel extends DurableObject<Env> {
       appendOnce: (id, event) => this.insert(id, event),
       recorded: (id) => this.eventsById([id])[0] ?? null,
     });
-    this.status = new StatusComments({ sql: ctx.storage.sql, tasks: this.tasks, agents: this.agents });
+    this.status = new StatusComments({
+      sql: ctx.storage.sql,
+      tasks: this.tasks,
+      agents: this.agents,
+      quotesUpdates: () => !this.managedClosed(),
+    });
     this.claims = new Claims({
       tasks: this.tasks,
       agents: this.agents,
@@ -4807,7 +4812,7 @@ export class Channel extends DurableObject<Env> {
       ...(task === undefined ? {} : { task }),
     });
     recordSource?.(event);
-    // The holder's Update shows as the last Update in the Issue's status comment.
+    // Brings the Issue's status comment up to date. Only an unlinked Channel quotes the Update there (OD-24).
     if (task !== undefined) this.ctx.waitUntil(this.claims.updated(who.acting, task));
     return { ok: true, event };
   }

@@ -366,7 +366,10 @@ export class Claims {
     return ["status comment", () => this.host.status.sync(gitHub, number)];
   }
 
-  /** After an Update about a claimed Task, its status comment shows it as the last Update. */
+  /**
+   * After an Update about a claimed Task, edits its status comment. On an unlinked Channel it
+   * then quotes the Update; on a linked one the edit only removes an older quote (OD-24).
+   */
   async updated(acting: Acting, number: TaskNumber): Promise<void> {
     const task = this.host.tasks.read(number);
     if (task === null || task.claim === undefined || task.status === "done") return;
