@@ -3084,3 +3084,83 @@ A Takeover still stores the last Update in its Event, inside Switchboard. What a
 **Independent review, one pass: GO.** No finding. The reviewer traced every GitHub write to its caller and found no other path for Update text. One observation, told to Pranay: the summary of `finish_task` still goes into the pull request's text on linked Channels.
 
 **Gate.** `GATE PASSED` on `44b68a5` (`~/code/m1-logs/github-comment/gate-1229-193754-44b68a5-31818`): worker 2729 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 265, 253 screenshots; lint, typecheck, build and hook tests exit 0. An earlier run on the same commit passed every step and failed only because a `return;` in the new test file had no written reason yet. **D5:** 137 frozen files, 0 differ.
+
+### The history page on busy Channels
+
+Plan: `m1/p3/B4A4A_3A_PLAN.md` (OD-23), built in two halves. Half A asks the Organization fewer questions. Half B, which is not built yet, reads fewer rows.
+
+#### Half A: one question for all running agents
+
+**What was wrong.** A wake, a presence Event or an Update without a stamp is visible only while its agent's run is active, and only from that run. The Channel asked the Organization about each such row twice: when it prepared the row, and at release. Every answer holds for at most 2,000 ms, and the earliest one binds the whole read. So a page with a few hundred such rows was often or always a 404, and the Dashboard, which loads `tail=1000`, did not open.
+
+**What changed**
+- **The question.** `ChannelAuthorization` may carry `runs`: a list of `RunEvents` (agent, execution, and the times of its oldest and newest Event in question) and `all`. For two or more agents the operation is `history.runs` with target `agents`. For one agent it stays `history.author` with its target, plus a list of that one agent.
+- **The answer.** For each admitted agent a `RunRange`: its position in the list, and the part of its range inside its current run and not after the Organization's clock. `from` after `until` means that no part is inside; the agent is still admitted. The deadline is the earliest of the reader's own and the admitted agents' grants. With `all: true`, one refused agent or one cut range refuses the whole check.
+- **In the Organization.** `validRuns` refuses a malformed or misplaced list with 403 `invalid_runs`, before any decision. `#admittedRuns` applies the rules for one target to every agent in the list. `#latestRuns` finds the runs in one query, with the conditions and order of `consentTarget`, which is unchanged. The rules about the run, its owner, principal and grant are now two methods, `#namesCurrentRun` and `#runGrant`, which the check of a single target uses too, so there is one copy of each.
+- **In the Channel.** The new file `worker/src/managed-running-authors.ts` groups the rows of a window by agent, asks once, and remembers the Events inside the returned ranges. A row is shown only if it was remembered and its agent's association is still active with the same run. An agent that was refused is not asked about again in that read. One that only has Events from before its run is not treated as refused, because a later window may hold Events from inside it.
+- **In the executor.** `SharedChecks` has an optional `settle`, called once after the last check at release and before the final fence. The history uses it to pin the agents on the page. Before, each was pinned at its first row, and every fence from then on ran one query for each pinned agent.
+
+**What did not change**
+- Which rows a reader may see, their order, `cursor` and `more`. Test B3 compares the page with one `history.author` call for each Event.
+- `decide()` runs in every check, freshly, and before the Organization looks at a list. A refused reader gets their own refusal and nothing about the agents in it. (For `history.author`, `channelDecision` looks at its one target before `decide()`, as before. The Channel passes no such reason on.)
+- The uniform 404 `resource_denied`, and no Event read before the reader is admitted.
+- Everything on the page is checked again at release. If one agent on it is refused then, or its run ends before the page goes out, the whole page is a 404.
+- No answer is kept beyond the request. The unlinked Channel's readers are not touched.
+
+**Checks for one page,** in place of the count under "Update visibility": 6, plus 1 for each window with stamped Updates and 1 at release, plus 1 for each window with rows by running agents that were not refused yet and 1 at release, plus 2 if a Task number or filter is involved. A full page of presence Events in two windows takes 9 checks, by 3 agents and by 100 alike (B2).
+
+**Measured (M1 of the plan).** `tail=1000` over 2,500 visible presence Events, on this Mac with a real Organization and Channel, five reads by a Person and five by an agent for each case, so ten times in each range. "Stored runs" are all runs the Organization holds, the fixture's own included. Raw logs: `m1-before-raw.log` and `m1-after-raw.log` in `~/code/m1-logs/b4a-4a-3a/`; the scratch test is beside them. A local time proves nothing about production.
+
+| Running agents | Before | After, only these runs stored | After, 500 stored | After, 1,024 stored |
+|---|---|---|---|---|
+| 1 | 1,576 to 1,794 ms, 200, with only its own run stored; 404 with 500 or 1,024 | 49 to 59 ms | 48 to 53 ms | 51 to 54 ms |
+| 20 | 404 in every case | 49 to 52 ms | 48 to 52 ms | 49 to 58 ms |
+| 100 | 404 in every case | 53 to 56 ms | 54 to 109 ms | 54 to 68 ms |
+| 300 | 404 in every case | 64 to 76 ms | 66 to 78 ms | 65 to 72 ms |
+| 1,000 | 404 in every case | 104 to 115 ms | not possible | 104 to 129 ms |
+
+Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 with 1,000 rows, far below the plan's threshold of 1,000 ms.
+
+**Very small pages got slower, and that is accepted.** Medians of ten reads in ms, before and after, with 1,024 stored runs (`small-before-raw.log`, `small-control-raw.log`). All are 200.
+
+| Running agents | `after=0&limit=1` | `tail=1` | `tail=20` | `tail=50` |
+|---|---|---|---|---|
+| 1 | 12, now 14 | 15, now 13.5 | 73, now 14 | 161, now 15 |
+| 20 | 10, now 13 | 13, now 12 | 81, now 13 | 200, now 14.5 |
+| 100 | 10, now 14 | 13, now 13 | 82, now 14 | 245, now 15.5 |
+| 300 | 10, now 19 | 13, now 16 | 82, now 17.5 | 247.5, now 19 |
+| 1,000 | 10, now 29 | 13, now 28 | 81, now 29 | 248.5, now 31 |
+
+- **Cause.** The Channel reads a window of up to 1,000 rows whatever the page's size, and the one question names every running agent in that window. Before, the checks stopped as soon as the page was full. With one agent the small rise at `limit=1` comes from the Organization reading the stored runs twice in each check (see the differences below).
+- **Decision.** The plan says to stop if a page that answers 200 takes longer than before, so the builder stopped. The overseer accepted the cost: at most about 20 ms, with 1,000 running agents, and it changes neither access nor scope.
+- **The plan's decided step is not built.** Reading the principals and the grants with one query each was tried in a scratch copy (`m1-variant-raw.log`, `small-variant-raw.log`). On the small pages it saved at most about 2 ms, with 300 and 1,000 agents, and nothing that can be told from noise with fewer. On `tail=1000` with 1,000 agents it saved 6.5 to 9 ms (medians). The plan asks for it only above 1,000 ms.
+
+**What an administrator sees in the audit log.** Lower counts. An Event from an agent's earlier run used to add one to the denial `historical_enrollment_required` each time it was read. Now a check adds one for each distinct reason, whatever the number of Events or agents, so a hidden earlier run is counted once per window. The row names the first agent the reason applies to, and its operation is `history.runs` when the check was about several. As before there is one row a minute for each reader, Workspace, action and reason. An agent that is refused (`target_enrollment_required`) is asked about only once in a read.
+
+**What can still fail after half A**
+1. **More than 10,000 stored Events, and too few visible ones to fill the page: 503 `managed_read_unavailable`.** The limit still counts every row of every type that the SQL returns, before the request's own filters. Half B is for this.
+2. **A policy change anywhere in the Organization while the page is read: 404.** Every end of an agent's run is one. The Dashboard does not try again; the person must reload. A shorter read meets this less often.
+3. **More than 2,000 ms since the first check: 404,** as before. The checks run one after another, so production delays count that many times. They were not measured.
+4. **The grant of an admitted agent runs out within those two seconds: 404,** now even if none of its rows is on the page. A retry works.
+5. **The Organization cannot be reached: 503 `authority_unavailable`,** with nothing partial.
+
+**The same fault elsewhere.** Read in the code, not measured and not fixed. `history.runs` can serve these later.
+
+| Surface | Fault |
+|---|---|
+| An agent's own page | Reads every Update on the Channel to find that agent's last ones (`eventWindow` in `managed-summary.ts`): 503 past 10,000 Updates or memory notes when too few match. It still checks its Updates without a stamp one by one |
+| Librarian feed (`managed-librarian.ts`) | The worst. Reads every Event from the start: 503 past 10,000 Events of any type. It also makes at least two checks for each Update or claim change that it uses |
+| `GET /api/agents` | Two checks for each running agent, one after another, and each agent is pinned early, so every later fence queries it. With hundreds of agents that can pass 2,000 ms, which is a 404; the Dashboard then shows an empty list |
+| `GET /api/memory` | Two checks for each running agent, one after another. It has no total deadline, so it gets slow rather than failing |
+| Stream backlog and the connector (closed today) | Their Events part has this fix. Their agents part still checks and pins each agent early. The live step must deal with it |
+
+**Differences from the plan**
+- E1, the test of `settle`, is in the new test file and not in `managed-query-executor.test.ts`.
+- The executor refuses an allowed `history.runs` that comes back without `runs` at release. When a window is read, the Channel admits nobody on such an answer. The plan did not cover this; the real Organization never gives it.
+- A check about one agent reads the stored runs twice: `consentTarget` in `channelDecision`, then `#latestRuns`.
+- `admit` looks at each association again after the answer, as planned, but no mutation of its own shows it: `admits` looks once more before each row, so by reading, removing the first look changes nothing a reader sees.
+- `refused()` is built and not used. Half B needs it.
+
+**Tests.** New `worker/test/managed-history-busy.test.ts` (32): B1 to B11 and E1 of the plan, and three more about which rows and agents are asked about. No existing test changed. Log: `~/code/m1-logs/b4a-4a-3a/managed-history-busy.log`.
+
+**Mutations** (`~/code/m1-logs/b4a-4a-3a/mutants.log`, one log each). In a scratch copy, beside an unmutated control that passed. 43 were run: the plan's 1 to 19, and 24 more for the validation, the critic's points and which rows are asked about. 42 are caught, each by the test it names. The one that survives, `7-one-rule`, is an equivalent mutant: it drops only the explicit rule that a run's owner is an active member, and `effectiveActions` refuses the same owners for the same run, with the same reason. Mutation 7 drops both and is caught.

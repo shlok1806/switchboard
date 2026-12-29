@@ -1,12 +1,12 @@
 import type { NativeResult } from "../../shared/src/m1";
 import { registeredQueryPlan } from "./managed-query-registry";
-import type { ChannelAuthorization, Organization } from "./organization";
+import type { ChannelAuthorization, Organization, RunRange } from "./organization";
 import { AuthorityUnavailable, authorityRequest } from "./policy-permits";
 
 export type AuthorityValue = Extract<
   Awaited<ReturnType<Organization["authorizeChannelRead"]>>,
   { ok: true }
->["value"] & { authors?: readonly number[] };
+>["value"] & { authors?: readonly number[]; runs?: readonly RunRange[] };
 export type QueryId =
   | "history"
   | "persons"
@@ -92,6 +92,8 @@ export interface SharedChecks {
   admit(rows: readonly QueryRow[], check: SharedCheck): Promise<void>;
   /** The checks to repeat at release, given the keys of the rows still on the page. */
   release(keys: ReadonlySet<string>): readonly ChannelAuthorization[];
+  /** Once, after the last check at release and before the final fence: what it pins, that fence sees. */
+  settle?(): void;
 }
 export interface ConstituentDescriptor<T> {
   id: ConstituentId;
@@ -148,6 +150,7 @@ export async function runManagedQuery<T>(
   const release: ChannelAuthorization[] = [];
   const rowRelease: ChannelAuthorization[] = [];
   const sharedRelease: (() => readonly ChannelAuthorization[])[] = [];
+  const sharedSettle: (() => void)[] = [];
   const retainedFences: (() => void)[] = [];
   const binding = plan.scope.binding;
   const boundary = () => {
@@ -227,6 +230,7 @@ export async function runManagedQuery<T>(
       const { shared } = constituent;
       if (shared) {
         sharedRelease.push(() => shared.release(keys));
+        sharedSettle.push(() => shared.settle?.());
         if (shared.open && !(await shared.open(check))) {
           parts.set(constituent.id, output);
           continue;
@@ -287,8 +291,12 @@ export async function runManagedQuery<T>(
       parts.set(constituent.id, output);
     }
     const repeated = sharedRelease.flatMap((checks) => checks());
-    for (const input of [...rowRelease, ...repeated, ...release, plan.scope.authorization])
-      if (!(await check(input))) deny();
+    for (const input of [...rowRelease, ...repeated, ...release, plan.scope.authorization]) {
+      const answer = await check(input);
+      // An allowed `history.runs` without its list says nothing about any agent.
+      if (!answer || (input.resource.operation === "history.runs" && !answer.runs)) deny();
+    }
+    for (const settle of sharedSettle) settle();
     boundary();
     for (const fence of retainedFences) fence();
     const value = plan.assemble(parts);

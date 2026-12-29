@@ -147,7 +147,7 @@ For each execution of a plan:
 
 All checks go through Organization `authorizeChannelRead` and its `decide()` boundary (`worker/src/organization.ts:1129`, `:1119`). The layer contains no membership, role or delegability implementation.
 
-Task/history/Brief/summary/notes/events are separate constituent descriptors. Notes require UR and HR; summary requires AV plus TR/UR/HR for its selected content; author eligibility additionally requires exact-target AV.
+Task/history/Brief/summary/notes/events are separate constituent descriptors. Notes require UR and HR; summary requires AV plus TR/UR/HR for its selected content; author eligibility additionally requires exact-target AV. One check may answer that for several running agents at once, and for a range of each agent's Events: the reader is decided by `decide()`, and then each agent by the rules of an exact target (section 4).
 
 Keep ownership, librarian, claim-holder, Lead and Host-local predicates in their owning modules as additional limits. For example, librarian cursor mutation already has a librarian-specific restriction (`worker/src/channel.ts:2854`); the query layer does not replace it or authorize cursor writes.
 
@@ -161,7 +161,7 @@ Use explicit managed Event, note, Task and attribution projectors. Exclude Direc
 
 Task and note projections must also redact legacy holder/author login fields. Preserve public content fields, but represent admitted authors with enrolled Agent identity or native Person ID obtained from authority. Do not reuse legacy display attribution as native identity.
 
-Historical enrolled-agent Events require exact execution association and `eventAt`; Organization checks enrollment time at `worker/src/organization.ts:1071`. Retain conservative omission of historical/login-only Persons, system actors and unverifiable execution attribution, matching `worker/src/managed-history.ts:40`. No fabricated enrollment and no login/email fallback.
+Historical enrolled-agent Events require exact execution association and `eventAt`; Organization checks enrollment time at `worker/src/organization.ts:1071`. For the history, that check may cover a range of Event times and several agents (`history.author` with a list of one, `history.runs` with a list of up to 1,001). The Organization returns, for each admitted agent, the part of its range inside the agent's current run and not after the Organization's clock; an Event outside that part is omitted. At release every agent on the page must be admitted and every range must lie inside its run, or the whole result is denied. Retain conservative omission of historical/login-only Persons, system actors and unverifiable execution attribution, matching `worker/src/managed-history.ts:40`. No fabricated enrollment and no login/email fallback.
 
 An author denied during preparation is omitted. Loss of an already included author’s authority at release denies the whole prepared result.
 

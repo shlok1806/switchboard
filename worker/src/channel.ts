@@ -18,7 +18,7 @@ import { extendedHistory, HistoryCursors } from "./managed-history-selectors";
 import { managedLibrarian } from "./managed-librarian";
 import { ManagedLocalHistory } from "./managed-local-history";
 import { managedOutcome, OUTCOME_BATCH_SIZE, OUTCOME_TABLES, outcomeAuditId } from "./managed-outcomes";
-import { type ConstituentDescriptor, managedQueryResponse } from "./managed-query";
+import { type ConstituentDescriptor, managedQueryResponse, type SharedChecks } from "./managed-query";
 import { managedAgentAttribution } from "./managed-query-attribution";
 import {
   createManagedQuery,
@@ -28,6 +28,7 @@ import {
   managedQueryId,
 } from "./managed-query-registry";
 import { appendManagedOutcome, MANAGED_OUTCOME_TTL_MS } from "./managed-retention";
+import { runningAuthors } from "./managed-running-authors";
 import { managedSummary } from "./managed-summary";
 import { ManagedUpdateSources, managedUpdateReads } from "./managed-update-sources";
 import { parseSince } from "./mcp/since";
@@ -1575,6 +1576,22 @@ export class Channel extends DurableObject<Env> {
             wanted,
             tasks: selection?.task === undefined ? "show" : "filter",
           });
+          const running = runningAuthors({ input, association: (id) => this.managedAssociation(id), pin: pinTarget });
+          const shared: SharedChecks = {
+            ...updates.shared,
+            admit: async (rows, check) => {
+              await updates.shared.admit(rows, check);
+              const unstamped = rows
+                .map((row) => rowToEvent(row.value as EventRow))
+                .filter(
+                  (event) =>
+                    wanted(event) && updates.find(event.id) === undefined && managedStoredEvent(event) !== null,
+                );
+              await running.admit(unstamped, check);
+            },
+            release: (keys) => [...updates.shared.release(keys), ...running.release(keys)],
+            settle: running.settle,
+          };
           // Explicit exhaustion uses an empty SQL window, never a short window.
           constituents.push({
             id: "events",
@@ -1586,7 +1603,7 @@ export class Channel extends DurableObject<Env> {
               wakesOnly: query.wakes,
               limit: query.limit,
             },
-            shared: updates.shared,
+            shared,
             projection: {
               id: "stored-event",
               project: async (row, context) => {
@@ -1595,25 +1612,10 @@ export class Channel extends DurableObject<Env> {
                 const update = updates.find(event.id);
                 const projected = update === undefined ? managedStoredEvent(event) : update;
                 if (!projected) return null;
-                // An Update with a stamp had its author checked for the whole window, and will again at
-                // release. It is never pinned: a pin needs a running agent, and its run may be over.
-                if (update === undefined) {
-                  if (event.actor.kind !== "agent") return null;
-                  const association = this.managedAssociation(event.actor.agentId);
-                  if (association?.active !== 1) return null;
-                  const check: ChannelAuthorization = {
-                    ...input,
-                    action: "agent.view",
-                    targetExecutionId: association.executionId,
-                    eventAt: Date.parse(event.at),
-                    resource: { ...input.resource, targetId: event.actor.agentId, operation: "history.author" },
-                  };
-                  const allowed = await context.check(check);
-                  context.boundary();
-                  const latest = this.managedAssociation(event.actor.agentId);
-                  if (!allowed || latest?.active !== 1 || latest.executionId !== association.executionId) return null;
-                  context.onRetain(() => pinTarget(check));
-                }
+                // The author of an Update with a stamp was checked for the whole window, and will be again
+                // at release. So was any other author, and only that one is pinned: a pin needs a running
+                // agent, and the run of an Update with a stamp may be over.
+                if (update === undefined && !running.admits(event)) return null;
                 if (!selection || !cursors) return projected;
                 const cursor = await cursors.encode(scope.binding, selection, projected.seq);
                 context.boundary();

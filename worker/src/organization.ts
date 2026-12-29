@@ -70,6 +70,22 @@ export type UpdateAuthor =
   | { kind: "person"; personId: string };
 /** A full page of Updates and its lookahead row, each by another author. */
 export const MAX_UPDATE_AUTHORS = MAX_HISTORY_PAGE + 1;
+/** The Events of one running agent that a check is about: those from `from` to `until`. */
+export interface RunEvents {
+  agentId: string;
+  executionId: string;
+  from: number;
+  until: number;
+}
+/**
+ * For an admitted agent, given by its position in the list: the part of its Events' range inside its
+ * current run. `from` is after `until` when no part of the range is.
+ */
+export interface RunRange {
+  position: number;
+  from: number;
+  until: number;
+}
 export interface ChannelAuthorization {
   actor: PersonActor | { token: string };
   action: string;
@@ -84,6 +100,11 @@ export interface ChannelAuthorization {
    * whole check when one of them is hidden.
    */
   authors?: { list: readonly UpdateAuthor[]; all: boolean };
+  /**
+   * Only for `history.author` and `history.runs`. `all` refuses the whole check unless every agent is
+   * admitted and every range lies inside its agent's current run.
+   */
+  runs?: { list: readonly RunEvents[]; all: boolean };
   credentialExpiresAt?: number;
 }
 interface State {
@@ -156,6 +177,32 @@ function validAuthors({ action, resource, authors }: ChannelAuthorization): bool
         : author?.kind === "person" && text(author.personId, 500),
     )
   );
+}
+/** Whether this is a check that may name the Events of running agents, with a well-formed list of them. */
+function validRuns({ action, resource, targetExecutionId, runs }: ChannelAuthorization): boolean {
+  if (action !== "agent.view" || typeof runs?.all !== "boolean" || !Array.isArray(runs.list)) return false;
+  // A copy has no holes, which `every` would skip.
+  const list: (Partial<Record<string, unknown>> | null | undefined)[] = [...runs.list];
+  if (
+    list.length < 1 ||
+    list.length > MAX_UPDATE_AUTHORS ||
+    !list.every(
+      (run) =>
+        text(run?.agentId, 500) &&
+        text(run?.executionId, 500) &&
+        Number.isFinite(run?.from) &&
+        Number.isFinite(run?.until) &&
+        (run?.until as number) >= (run?.from as number),
+    ) ||
+    new Set(list.map((run) => run?.agentId)).size !== list.length
+  )
+    return false;
+  return resource?.operation === "history.runs"
+    ? resource.targetId === "agents"
+    : resource?.operation === "history.author" &&
+        list.length === 1 &&
+        list[0]?.agentId === resource.targetId &&
+        list[0]?.executionId === targetExecutionId;
 }
 function orgRole(value: unknown) {
   return value === "owner" || value === "admin" || value === "member";
@@ -1301,6 +1348,63 @@ export class Organization extends DurableObject<Env> {
     return execution && (!channel || execution.legacyChannel === channel) ? execution : undefined;
   }
 
+  /** What `consentTarget` finds for each of these Agent IDs before it looks at the Channel, in one query. */
+  #latestRuns(workspaceId: string, agentIds: readonly string[]): Map<string, AgentExecution> {
+    const wanted = JSON.stringify(agentIds);
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; body: string }>(
+        "SELECT id,body FROM executions WHERE json_extract(body, '$.workspaceId')=? AND (json_extract(body, '$.legacyAgentId') IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))) AND json_extract(body, '$.status')='active' ORDER BY json_extract(body, '$.startedAt') DESC",
+        workspaceId,
+        wanted,
+        wanted,
+      )
+      .toArray();
+    const latest = new Map<string, AgentExecution>();
+    for (const { id, body } of rows) {
+      const execution = JSON.parse(body) as AgentExecution;
+      for (const key of [execution.legacyAgentId, id]) if (key && !latest.has(key)) latest.set(key, execution);
+    }
+    return latest;
+  }
+
+  /** The run a check names is the agent's current one, and its owner is an active member here. */
+  #namesCurrentRun(
+    state: State,
+    workspaceId: string,
+    target: AgentExecution | undefined,
+    executionId: string | undefined,
+  ): target is AgentExecution {
+    return (
+      target !== undefined &&
+      target.id === executionId &&
+      state.members[target.ownerPersonId]?.status === "active" &&
+      state.workspaceMembers[workspaceId]?.[target.ownerPersonId]?.status === "active"
+    );
+  }
+
+  /** The grant that lets this run do anything here at all, or undefined. */
+  #runGrant(
+    state: State,
+    workspaceId: string,
+    target: AgentExecution,
+    now: number,
+    ceilings = this.#ceilings(state, workspaceId),
+  ): AgentGrant | undefined {
+    const principal = this.identityRow<AgentPrincipal>("principals", target.principalId);
+    const grant = this.grantFor(target.principalId, workspaceId);
+    return principal &&
+      grant &&
+      effectiveActions(state, principal, grant, ceilings.organization, ceilings.workspace, now, target).length > 0
+      ? grant
+      : undefined;
+  }
+  #ceilings(state: State, workspaceId: string) {
+    return {
+      organization: this.identityCeiling(state.organization.id),
+      workspace: this.identityCeiling(workspaceId),
+    };
+  }
+
   /** Owner-only, action/recipient/target-bound consent; replay cannot renew expired consent. */
   async mutateConsent(input: {
     actor: PersonActor;
@@ -2041,37 +2145,20 @@ export class Organization extends DurableObject<Env> {
     let targetIdentity: { principalId: string; executionId: string; ownerPersonId: string } | undefined;
     if (input.action === "agent.view" && input.resource.targetId !== "agents") {
       const target = this.consentTarget(input.resource.id, input.resource.targetId ?? "", input.resource.channel);
-      if (
-        !target ||
-        target.id !== input.targetExecutionId ||
-        state.members[target.ownerPersonId]?.status !== "active" ||
-        state.workspaceMembers[input.resource.id]?.[target.ownerPersonId]?.status !== "active"
-      )
+      if (!this.#namesCurrentRun(state, input.resource.id, target, input.targetExecutionId))
         return deny("target_enrollment_required");
       if (
         input.resource.operation === "history.author" &&
+        // With a list, authorizeChannelRead compares its range with the run instead.
+        !input.runs &&
         (!Number.isFinite(input.eventAt) ||
           !Number.isFinite(target.startedAt) ||
           (input.eventAt as number) < target.startedAt ||
           (input.eventAt as number) > now)
       )
         return deny("historical_enrollment_required");
-      const principal = this.identityRow<AgentPrincipal>("principals", target.principalId);
-      const grant = this.grantFor(target.principalId, input.resource.id);
-      if (
-        !principal ||
-        !grant ||
-        effectiveActions(
-          state,
-          principal,
-          grant,
-          this.identityCeiling(state.organization.id),
-          this.identityCeiling(input.resource.id),
-          now,
-          target,
-        ).length === 0
-      )
-        return deny("target_enrollment_required");
+      const grant = this.#runGrant(state, input.resource.id, target, now);
+      if (!grant) return deny("target_enrollment_required");
       deadline = Math.min(deadline, grant.expiresAt);
       targetIdentity = { principalId: target.principalId, executionId: target.id, ownerPersonId: target.ownerPersonId };
     }
@@ -2242,14 +2329,16 @@ export class Organization extends DurableObject<Env> {
       ].includes(input.action)
     )
       return { ok: false as const, status: 403 as const, reason: "read_action_required", policyRevision: 0 };
-    const { authors } = input;
+    const { authors, runs } = input;
     if ((authors || input.resource?.operation === "history.authors") && !validAuthors(input))
       return { ok: false as const, status: 403 as const, reason: "invalid_authors", policyRevision: 0 };
-    const audit = (allowed: boolean, reason: string, revision: number) =>
+    if ((runs !== undefined || input.resource?.operation === "history.runs") && !validRuns(input))
+      return { ok: false as const, status: 403 as const, reason: "invalid_runs", policyRevision: 0 };
+    const audit = (allowed: boolean, reason: string, revision: number, resource = input.resource) =>
       this.audit(
         verified ?? ("token" in input.actor ? undefined : input.actor),
         input.action,
-        input.resource,
+        resource,
         allowed,
         reason,
         revision,
@@ -2258,16 +2347,68 @@ export class Organization extends DurableObject<Env> {
     const result = this.channelDecision(input, verified);
     if (!result.ok || PRIVATE_ACTIONS.includes(input.action))
       audit(result.ok, result.ok ? "private_read_authorized" : result.reason, result.policyRevision);
-    // The reader comes first: a refused one learns nothing about any author.
-    if (!result.ok || !authors) return result;
-    const admitted = this.#admittedAuthors(input, authors.list);
+    // The reader comes first: a refused one learns nothing about any author or running agent.
+    if (!result.ok) return result;
     const { policyRevision } = result;
+    if (runs) {
+      const { ranges, deadline, refusals } = this.#admittedRuns(input, runs.list);
+      for (const [reason, targetId] of refusals) audit(false, reason, policyRevision, { ...input.resource, targetId });
+      const [refusal] = refusals.keys();
+      if (runs.all && refusal) return { ok: false as const, status: 403 as const, reason: refusal, policyRevision };
+      return {
+        ok: true as const,
+        value: { ...result.value, deadline: Math.min(result.value.deadline, deadline), runs: ranges },
+        policyRevision,
+      };
+    }
+    if (!authors) return result;
+    const admitted = this.#admittedAuthors(input, authors.list);
     if (admitted.length < authors.list.length) {
       // The one trace of a hidden author, also when the reader still gets the rest of the page.
       audit(false, "author_hidden", policyRevision);
       if (authors.all) return { ok: false as const, status: 403 as const, reason: "author_hidden", policyRevision };
     }
     return { ok: true as const, value: { ...result.value, authors: admitted }, policyRevision };
+  }
+
+  /**
+   * For each agent whose Events anyone allowed to view agents here may read, the part of its range
+   * inside its current run: the rules of channelDecision for one target, for many at once. Call it as
+   * #admittedAuthors is called. The answer holds no longer than the first of the admitted agents'
+   * grants. `refusals` has the first agent for each reason to leave out an agent or a part of a range.
+   */
+  #admittedRuns({ resource }: ChannelAuthorization, list: readonly RunEvents[]) {
+    const ranges: RunRange[] = [];
+    const refusals = new Map<string, string>();
+    const refuse = (reason: string, agentId: string) => {
+      if (!refusals.has(reason)) refusals.set(reason, agentId);
+    };
+    let deadline = Number.POSITIVE_INFINITY;
+    const state = this.load();
+    const ceilings = state && this.#ceilings(state, resource.id);
+    const now = Date.now();
+    const latest = this.#latestRuns(
+      resource.id,
+      list.map((run) => run.agentId),
+    );
+    for (const [position, { agentId, executionId, from, until }] of list.entries()) {
+      const run = latest.get(agentId);
+      const grant =
+        state && this.#namesCurrentRun(state, resource.id, run, executionId) && run.legacyChannel === resource.channel
+          ? this.#runGrant(state, resource.id, run, now, ceilings)
+          : undefined;
+      if (!run || !grant) {
+        refuse("target_enrollment_required", agentId);
+        continue;
+      }
+      // A run without a usable start has no Events.
+      const start = Number.isFinite(run.startedAt) ? run.startedAt : Number.POSITIVE_INFINITY;
+      const range = { position, from: Math.max(from, start), until: Math.min(until, now) };
+      if (range.from !== from || range.until !== until) refuse("historical_enrollment_required", agentId);
+      ranges.push(range);
+      deadline = Math.min(deadline, grant.expiresAt);
+    }
+    return { ranges, deadline, refusals };
   }
 
   /**
