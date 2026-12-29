@@ -114,3 +114,13 @@ Answers of 2026-12-29 to four questions asked with AskUserQuestion, each with th
   the two author columns that are always written. No assertion changes.
 - **OD-32. Old Update quotes may stay visible in GitHub's edit history of a status comment** ("Accept it"). It concerns only quotes written before a
   Channel was linked, or before M1-P3-105.
+
+Answers of 2026-12-29 to four more questions asked with AskUserQuestion, each with the option Pranay chose:
+
+- **OD-33. The sending limits of live updates get one more revision** ("One more revision"), after three versions whose limits held in one order of events but not in
+  another: one single rule is checked at every send, and a test tries every order of events instead of a few examples. All delays accepted earlier (OD-27, OD-29) stay as they are.
+- **OD-34. An agent on a linked Channel may always end its own current run, and only that one, without the right to view agents** ("Yes, its own run"). It sees nothing about other
+  agents. Its Tasks are free to take over at once. They were told that this gives such agents one thing they cannot do today.
+- **OD-35. A claim by a person for their own agent that has already ended stays as it is** ("Leave it as it is"), the same on linked and unlinked Channels. They were told that it can
+  happen by accident, and that nobody can release such a Task if the person has left the Workspace.
+- **OD-36. Tasks still held by agents that ended before the fix of OD-30 are not repaired** ("No repair").

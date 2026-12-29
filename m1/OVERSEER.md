@@ -182,3 +182,57 @@ Older ones are in this file's versions of M1-P3-98 and M1-P3-103.
 - **Open point for half B's builder:** mutation 9 (a refused reader gets an answer about the agents) was caught by a crash, not by the leak itself. A sharper form, 9b, must return the
   agents' ranges to a refused reader.
 - **Next:** half B (plan 3.3 and following; fixtures allowed by OD-31), then gate, D5, review, push. The planner writes 3B's fifth version meanwhile.
+- **3A, half B is being built** from `28bebed` (one builder, plan 3.3, B12 to B23, mutations 20 to 34 and 9b, M2 to M4, the three fixtures of OD-31).
+- **3B's plan, fifth version, is saved** and a fifth critic reads it. New in it: an agent's first change in a window goes before Tasks, its later ones after them; a rest
+  holds back Events only; agents and Tasks are read again 2 to 7 s after the first connection. No question is open in it. If the critic says READY: check the rulings quoted in
+  its sections 8 and 9, record them here, commit the plan.
+- **To do when half B's builder is done:** `m1/STATUS.md`, open decision 14, still lists questions that OD-29, OD-30 and OD-32 answered; add slice 4b there.
+- **3B's plan, fifth critic: REVISE, and this is a STOP for that plan.** Blocking: in the second share, first changes give way to later changes and slow marks, but not the
+  other way round. 60 first changes and then 40 later ones fill all 100 messages, so a Task that changes next waits up to 10 s, against "ten messages in every window" and OD-29's
+  "one changed Task arrives at once". Only with more than 50 agents changing in 10 s. I checked it against the table in 4.3: it is so.
+  **Attempts, "the second share of the output budget does not keep room for everybody it promises":** third version (agents behind other marks), fourth version (agents behind agents
+  that change constantly; it also did not keep the Tasks' ten), fifth version (Tasks behind later changes). I count them as one failure, because the cause is the same: limits that hold in one order of arrival only.
+  Three fixes, so no sixth version before Pranay has answered. This replaces "solved at attempt 2" above.
+- **QUESTION 5 for Pranay (not asked yet), the sending budget.** (a) recommended: one more revision with one rule checked at every send, "first changes + later changes and slow marks + Tasks beyond the tenth
+  are at most 90 a window", and a test that tries every order of arrival instead of single examples; keeps all times they accepted. (b) fixed room for each kind, never shared: simplest, but the times of OD-27 and OD-29 get longer, about twice for
+  300 agents or 200 short Tasks. (c) accept that one Task can be up to 10 s late when more than 50 agents change in 10 s, and correct the text.
+  **Waits:** 3B's plan and so all of its builds. **Does not wait:** 3A (half B, gate, review, push), the plan of slice 4b.
+- **For the same revision, not blocking (fifth critic):** (2) clear marks whose Task is deleted, whose run is not admitted or whose kind was refused, with a test that counts calls; (3) read Tasks with the same 2 to 7 s timer after every
+  reconnect, otherwise a Task can be about 17 s old; (4) section 9 contradicts 4.3 about Tasks beside many agents; (5) mutations 4, 5, 15 and 17 can survive, sharpen L3, L8 and L12, and skip a socket whose lease is newer than the answer;
+  (6) "first Task of a window" instead of "first message".
+- **Slice 4b (OD-30):** the planner writes the first version now, `m1/p3/ENDED_CLAIMS_PLAN.md`.
+- **Slice 4b's plan, first version, is saved** (`m1/p3/ENDED_CLAIMS_PLAN.md`); a fresh critic reads it. It has two questions for Pranay, neither blocks the build:
+  **Q6** a Person claims a Task for their own agent that has already ended (works today, not Stale): leave it (recommended), refuse it, or mark it at once. **Q7** repair agents that ended before the slice: no
+  (recommended, nothing is deployed) or a one-time repair.
+- **Correction, to tell Pranay:** this file and my question before OD-30 said that only the same agent, resumed, can release such a Task. The agent's own Person can too (`claims.ts`, `held`; checked). Nobody can take it over: that
+  part was right. OD-30 does not depend on it.
+- **Asked in the chat:** question 5, the sending budget. An answer there is confirmed once with AskUserQuestion.
+- **Slice 4b's plan, critic: REVISE** (attempt 1). Blocking, checked by me: `agent.end` needs `agent.view` (`channel.ts`, about 3003), and an agent with SPEC step 3's three rights does not have it. `ops-helper` gets 404 when it ends itself, nothing is
+  written, and its Tasks turn Stale only through silence, after about 10 minutes. The other findings go into the second version with the answers: E7 with two ends by the owner, both permits held; `safeSharedEvent` tested directly for mutation 10; the
+  Librarian feed shows `claim.recovered`; a Task in review also turns Stale (checked, `stale-claims.ts:80`), as on unlinked Channels; where the change is visible; three more rows in the table (a Paused agent's end is for B4a-5); exact refusal bodies in E5;
+  both facts missing in Q6 (it can happen by accident; nobody can release if the owner left).
+- **QUESTION 8: may an agent's run end itself without the right to view agents?** (a) no, as today; grant `agent.view` if wanted. (b) yes, its own run only, and it sees nothing about other agents (recommended: OD-30 does not
+  work for the scenario's agent otherwise). Changes who can do something, so it needs a ruling.
+- **Questions 5 to 8 are being asked now with AskUserQuestion.** Waiting for them: 3B's sixth version, 4b's second version. Not waiting: 3A.
+- **Questions 5 to 8 are answered: OD-33 to OD-36.** No question is waiting. Two planners write now: 3B's sixth version (OD-33: one rule, every order tested; attempt 4 on the budget, allowed by OD-33; if a gap of the
+  same kind is found again, stop and ask) and 4b's second version (OD-34 to OD-36).
+- **Slice 4b's plan, second version, is saved; a second critic reads it.** New: an agent's own end skips only `agent.view`, gets a fixed `{"ok":true}`, and the false 404 after a successful own end goes. Two new questions, neither blocks:
+  **Q9** a run without `channel.update.write` ends itself? No, as today (recommended), or a new rule in `decide()`. **Q10** the heartbeat's false 404 for an agent without `agent.view`, which makes the wrapper drop its end: fix in part 4 as a
+  condition for closing it (recommended), or in 4b.
+- **For the next edit of 3B's plan:** one test of the Dashboard's "Take over, for me" with and without loaded names (400 `invalid_holder` when `me` is not a login). **For B4a-5:** an end sent for a Paused agent must leave it Paused.
+- **3B's plan, sixth version, is saved; a sixth critic reads it.** One function `fits` decides every send of the second share, with a proof for every order and a test of every reachable state. I checked the message conditions by
+  hand: 50 first changes and ten Tasks always have room. New limit to tell Pranay: OD-29's times hold beside at most 50 changing agents in each 10 s; with 90 or more changing in **every** window, 200 short or 3 KB Tasks take a little over 3 minutes, 10 KB ones about 5.
+- **For 3B's build 3 (Dashboard):** the Takeover test named above goes into the builder's brief if the plan does not have it.
+- **Slice 4b's plan, second version: READY** (second critic, nothing blocking). Do not change the file. Commit it when no builder works. Rulings it rests on: OD-30 ("the Claims of an agent that ends normally on a linked Channel are fixed right after
+  part 3"), OD-34 ("may always end its own current run, and only that one, without the right to view agents. It sees nothing about other agents"), OD-35, OD-36; who may take over: `M1_ARCHITECTURE_PROPOSAL.md` section 7, H17, ADR 0002.
+  **For its builder's brief:** (3) E8 waits until `m1_agent_execution_ends` is empty and the policy push has arrived before the owner's permit is issued, asserts "the new run is live" and "its Claim is not Stale", and in E7 and E8 the hold catches only
+  the commit permits; (4) O7: a revocation, and a relink, during the delivery still give exactly `{"ok":true}`; (5) an owner demoted to viewer: 404, nothing written, a row in section 4's list in the notes and a case beside E6; one line in the notes
+  that `append` hands the Events to the Relay, whose `current()` is false here. **For its closing report:** a Task in review also turns Stale when its agent ends; it will be the usual case. It serves SPEC step 4.
+- **Corrected facts for the two waiting questions.** **Q9:** a run without `channel.update.write` cannot send heartbeats either, so it turns Gone about 10 minutes after it **registered**, even while it works. **Q10:** the false 404 comes at **every** heartbeat of an agent
+  without `agent.view`, not only at the end. If part 4 let the wrapper register again, every heartbeat would start a new run, end the last one, and close every socket of the Channel. Part 4's closing test must show that a three-rights run
+  keeps its run over several heartbeats and that its end arrives.
+- **3A, half B is committed as M1-P3-110.** On the tree: worker lint, typecheck and the full worker run passed (2,789 passed, 2 skipped). 9b, 20 to 34, seven more and 12 to 19 again: all CAUGHT. I read the source diff, the diffs of the three
+  old test files (only what OD-31 allows), B20 to B22, and the logs of 9b, 27, 28 and 30. **Not yet run: full gate, D5, security review.**
+- **The plan's stop condition is met, and I decided: not accepted, a third step ("half C").** No page fails that worked, but pages read far more rows: with 50,000 tool calls by running agents, `tail=1` reads about 24,000 to 40,000 rows instead of 1,100 and `tail=1000`
+  65,800 instead of 8,200; with 50,000 old hidden Updates `tail=1` reads 50,500. The free plan allows 5 million rows a day for the account, so 50 to 100 loads would use it up. The builder's idea, today's SQL for the first window, does
+  not help `tail=1000`, which always needs a second one. The planner amends the 3A plan; then critic, builder, and only then the gate and the review over the whole slice `4ec78e6..HEAD`. Neither access nor scope changes.
