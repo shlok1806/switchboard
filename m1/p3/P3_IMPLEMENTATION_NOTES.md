@@ -2953,3 +2953,18 @@ Plan: `m1/p3/B4A4A_2_PLAN.md`, with OD-8 and OD-9. An agent on a linked Channel 
 **Tests.** New `managed-stream-acks.test.ts` (39) and `managed-stream-proxy.test.ts` (32), five more in `managed-stream-frames.test.ts` and one more in `managed-source-inventory.test.ts`. The existing expectations that changed are those of section 6 of the plan and no others.
 
 **Mutations** (`~/code/m1-logs/b4a-4a-2/mutants.log`, one log each). In a scratch copy of the tracked and new files, beside an unmutated control that passed. All 35 checks of the plan, 37 with their variants, fail the test the plan names. Five more, for what else the new tests claim, fail one too: a bad Event skipped instead of refusing the batch, the permit's own resource trusted, a proxy frame that its sender does not pay for, one that its owner and the Channel do not pay for, and remembered text kept on unlink. None survived.
+
+#### B4a-4a part 2 review (fresh context), gate and close (M1-P3-95 to 98)
+
+Commits: M1-P3-95 the plan and OD-8, OD-9; M1-P3-96 the test helper move; M1-P3-97 the build; M1-P3-98 these records.
+
+The review of `bbff1dc..2d926c2`: **GO**. No high or medium finding, no permission bypass, no leak, no weakened test. It ran seven test files itself (197 passed) and relied on the logs for the mutations and the full suite. One low finding, for the records only, confirmed in the code:
+1. **The plan says too much in 3.9**, "a flood of digests never makes the Channel forget a hook". That is true of the 16-million-character limit, but not of the older limit of 5,000 Local Events in `insert`, which drops the oldest Event of any kind. By calculation, one agent that sends batches of 50 at its full rate fills that in about 80 seconds and pushes out other agents' remembered hook Events. Nobody learns or controls anything by it: a hook sent again is then recorded again under a new `seq`, and its file's edit count rises. A flood of `hook` frames could already do the same. **This paragraph corrects the plan.** No code change.
+
+There was no fix to the code or the tests, so there was no second review.
+
+**Gate on M1-P3-97** (`~/code/m1-logs/b4a-4a-2/gate-1229-112239-2d926c2-50011/`): **GATE PASSED**. Worker 2652 passed, 0 failed, 2 skipped (the opt-in live tests); CLI 717/717; Dashboard 264/264, build and 253 screenshots; lint and typecheck in all three; the three hook tests. All exit 0. D5: 137 frozen files, 0 differ; `managed-registration.test.ts` (R16) is the one exception and this slice does not touch it.
+
+**One failed gate before it, and its cause** (`gate-1229-110853-2d926c2-6378/`, same commit). Every step exited 0 and D5 was clean. The runner refused the three `--explained` reasons because they did not name `bbff1dc`, the last commit gated on other code. Only the reasons were reworded.
+
+**Still not verified:** that output gates hold an ack until the write is durable; the memory figures behind OD-8, which are calculations; and the real Organization answering `permit_expired` or `scoped_execution`, which a test feeds to the Channel instead.

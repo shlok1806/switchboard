@@ -8,7 +8,7 @@ live in `m1/p3/P3_IMPLEMENTATION_NOTES.md`; read only the section named for your
 |---|---|
 | `main` | `03f0040`, upstream. Never touched. |
 | `bulletin` | `b53cf75`: P1, P2, upstream main and **P4 (management UI), merged**. **Must not be deployed before P3 merges**: it still has the roster bypass fixed only on the P3 branch, in M1-P3-77. |
-| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-4a part 1, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
+| `bot/m1-p3-b4a` | P3 (enforcement) through B4a-4a part 2, plus bulletin merged in (M1-P3-76/77). **Not merged into bulletin** (P3_NO_MERGE): no merge until all of P3 is complete and Pranay approves. |
 
 **`bulletin` stays separate from `main`** until it is publishable after rigorous testing (owner decision).
 Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
@@ -21,16 +21,20 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - B4a-2 done (M1-P3-80/81/82): linked Channels admit WebSockets for a verified Person or agent on a renewing lease. No frames flow yet. B1R-1 is closed. Notes: "B4a-2".
   - B4a-3 done (M1-P3-84/85): an agent's `hook` is the one inbound frame open, each with its own permit, in order, within per-sender limits. Notes: "B4a-3 — inbound `hook`".
   - B4a-4a part 1 done (M1-P3-88/89): audit retention and paging, the touched-file cap, the per-owner share. Notes: "B4a-4a part 1".
-  - B4a-4a part 2 to B4a-6: not started (below).
+  - B4a-4a part 2 done (M1-P3-96/97): the send fence, acks and refusals to the sender only, inbound `proxy` digests and their memory limit. Notes: "B4a-4a part 2".
+  - Update visibility, then B4a-4a part 3 to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: B4a-4a, part 2 (send fence, acks and inbound `proxy`)
-- The plan is approved: `m1/p3/B4A4A_PLAN.md`, with owner decisions A to F. Every W01–W09 frame but `hook` stays
-  closed until its slice below.
+## Next slice: Update visibility (OD-2 and OD-3)
+- It makes a Person's Updates, and an ended agent's Updates, readable on linked Channels (decision 11 below). The draft
+  plan is `m1/p3/UPDATE_VISIBILITY_PLAN.md`. It is **not approved**: it waits for Pranay's answers to ten questions and
+  then for a revision (`m1/OVERSEER.md`, "Questions waiting for Pranay").
+- After it, B4a-4a goes on. Its plan is approved: `m1/p3/B4A4A_PLAN.md`, with owner decisions A to F. Every W01–W09
+  frame but `hook` and `proxy` stays closed until its slice below.
 - It has four parts, each reviewed before the next starts:
   1. Groundwork: audit retention and paging, the touched-file cap, the per-owner share. **Done.**
-  2. The send fence, acks and inbound `proxy`.
+  2. The send fence, acks and inbound `proxy`. **Done.** Plan: `m1/p3/B4A4A_2_PLAN.md`.
   3. Live Events, backlog and the Dashboard. **Not before** the two Update-visibility changes (decision 11) are
      designed and built, as a slice of their own after part 2.
   4. CLI streaming.
@@ -39,14 +43,15 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 - The slices (B4a-4 was split in three, owner decision D2; decision F adds B4a-4d):
   - **B4a-4a:** the send fence, W10, W11, W18 acks and inbound `proxy`; then the CLI stream, with hook batching.
     The managed CLI opens no stream today: `follow()` refuses. It must send an `Authorization` header, never
-    `?token=`, and must not stream before W18 acks are open. Part 1 settles the audit volume (owner decision D3).
+    `?token=`. The W18 acks it needs are open since part 2. Part 1 settled the audit volume (owner decision D3).
   - **B4a-4b:** Relay, Directives and interrupts: W12, W13, the R22 Directive provenance, inbound W02, W03, W04.
   - **B4a-4c:** private reads and terminal: W14, W15 (wrapper), W17, inbound W05, W06 (wrapper), W08, W09.
   - **B4a-4d:** Switchboard's MCP tools in managed runs, **before Package 5**. Managed agents need them to claim
     Tasks and post Updates (acceptance step 4). They are off for now (decision F): the wrapper hands tools
     the agent's token through a file, and a managed credential must not be written to disk.
   - **B4a-5:** Host transport (R20): W16, W15 (Host), inbound W06 (Host) and W07, and the Host supervisor's header.
-  - **B4a-6:** adversarial matrices, plus `m1_agent_executions` retention (D4).
+  - **B4a-6:** adversarial matrices, `m1_agent_executions` retention (D4), and whether a refused frame leaves an
+    audit row (OD-9).
   - Then B4b and P3 completion.
 
 ## Open decisions (Pranay)
@@ -67,13 +72,16 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 11. **Decided (OD-2, OD-3), to be built before B4a-4a part 3: two gaps in managed reads** (both confirmed at
     `6222af6`, details in the plan). On linked Channels, a Person's Updates are readable by anyone allowed to
     read Updates there, attributed by verified native identity, never by login alone. An agent's Updates stay
-    readable after its execution ends. Today:
+    readable after its execution ends. What the two rulings leave open is ten questions, not answered yet. Today:
     - An Update written by a Person on a linked Channel is saved, but managed reads leave it out, even for its
       author: `managedStoredEvent` returns only Events by agents.
     - An agent's Updates disappear from managed reads once its execution ends, and a new execution does not
       bring them back. They stay stored.
+12. **Closed (OD-8): proxy text on linked Channels** has a memory limit, 16 million characters, oldest forgotten first
+    (built in B4a-4a part 2).
+13. **To decide in B4a-6 (OD-9):** whether a frame that an agent may not write leaves an audit row. Today it leaves none.
 
-OD-1 to OD-7 are Pranay's decisions of 2026-12-29, in full in `m1/DECISIONS.md`.
+OD-1 to OD-9 are Pranay's decisions of 2026-12-29, in full in `m1/DECISIONS.md`.
 
 ## Rules and tools
 - `claude --agent overseer` runs the remaining slices. `m1/OVERSEER.md` is its queue and restart point.
