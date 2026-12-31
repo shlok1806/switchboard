@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Builds 1 and 2a are closed and pushed. Next: build 2b, live Tasks, one builder, log prefix 2b- |
+| Step | Build 2b (live Tasks) is committed as M1-P3-126: gate, then security review from d9c1f95 to HEAD, records, push. Then build 3 |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-126 |
+| Next commit number | M1-P3-128 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/` |
 | Attempts | none on 3B's builds |
 | Waiting for Pranay | Nothing |
@@ -156,3 +156,9 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
   1. Two table headers of this file were overwritten by a `sed` of mine in M1-P3-124 (Attempts and Evidence). Confirmed and restored in M1-P3-125. **When changing one line with `sed`, name its line number.**
   2. A member can open sockets with different low `?after=` values, and each distinct cursor starts its own search of the history, at most eight in one flush. Same class as finding L1 of 3A; added to STATUS, open decision 2, for the final review.
   Closed with M1-P3-125 and pushed right after it. **Next: build 2b, live Tasks.**
+- **Build 2a is pushed (`d9c1f95`). Build 2b, live Tasks, is being built** from there by one builder, log prefix `2b-`. When it reports: `managed-stream-budget.ts` unchanged; no existing assertion changed (section 8 is used up); a `task` frame only on the recipient's own `tasks` answer, read at the send and equal to `GET /api/tasks/:n`; the logs of mutations 7, 71, 77, 99 and 103; and its list of Task changes that are not broadcast.
+- **Build 2b is committed as M1-P3-126,** code and its records. From the builder, on the final files: lint and typecheck exit 0; full worker run 3,014 passed, 2 skipped (`2b-vitest-full.log`); 63 mutations, all CAUGHT by an assertion, five controls pass.
+  I read the whole source diff, the diffs of the stage, of P1 and of the helper `watched`, L5b, and the logs of p7, p7b, p71, p77, p99, p103a, t2, t5 and t6b. `managed-stream-budget.ts` and `organization.ts` are unchanged. The frame and `GET /api/tasks/:n` both come from `Tasks.read`.
+  In the tests of build 2a, `watched` now counts Tasks in its total and checks `task` frames as strictly as `agent` frames; `said` prints a Task as `#7`. No assertion was removed.
+- **New load, for the final review** (STATUS, open decision 2): one Issue of 65,528 characters full of the shortest Steps makes a live frame of 392 KB for every open socket, at most one in 10 s for each. Whoever can write Issues in the repo can cause it, and very large Tasks delay the ones behind them by 10 s each. OD-29 accepts the delay for mass changes and the one large Task; no limit on Steps was added, because that would be a new decision.
+- **For build 3, from build 2b:** a page must read the Tasks after every connection: a deletion gives no frame, and an eviction loses the marks. **For slice 5c:** the `task` frame is one value for all recipients; a login that only some may see needs a value for each.
