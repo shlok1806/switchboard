@@ -26,6 +26,7 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - GitHub comment done (M1-P3-105): on linked Channels the Issue's status comment holds no Update text. Notes: "GitHub status comment without Update text".
   - B4a-4a part 3, step 3A done (M1-P3-108/110/113/116): the history page answers on busy linked Channels. Notes: "The history page on busy Channels".
   - B4a-4a part 3, step 3B, build 1 of 5 done (M1-P3-119): the Organization answers what a live stream may send. Nothing uses it yet. Notes: "The live step".
+  - B4a-4a part 3, step 3B, build 2a of 5 built (M1-P3-123): a linked Channel sends new Updates, other Events and changes of agents live. Tasks and the Dashboard follow. Its gate and review are in OVERSEER.md.
   - The rest of step 3B, to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.

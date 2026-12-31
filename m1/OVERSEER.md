@@ -8,12 +8,12 @@ stands so that a new session can continue. Git and the logs win over this file w
 | | |
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
-| Slice | 3A is closed with the commit that holds this line, M1-P3-118, and pushed right after it. Then part 3, step 3B, live Updates |
-| Step | 3B, step 4, build 1 of 5 (the Organization, `authorizeStreamFlush`): one `builder` with `m1/p3/B4A4A_3B_PLAN.md` and the notes below |
+| Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
+| Step | Build 2a (the pump) is committed as M1-P3-123: gate, then security review from 74f8a71 to HEAD, records, push. Then build 2b |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`: the builder hook checks that they are the version the critic read |
-| 3B starts from | M1-P3-118. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-119 |
+| Builds start from | Build 1: M1-P3-118. Build 2a: 74f8a71 (M1-P3-122). Each build starts from the last commit of the one before |
+| Next commit number | M1-P3-125 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/` |
 | Attempts | none on 3B's builds |
 | Waiting for Pranay | Nothing |
@@ -91,7 +91,7 @@ In `m1/DECISIONS.md` (OD-1 to OD-39 so far). Do not copy them here. **No questio
 One row for each failure or finding that needed a fix, under one name, across builders and sessions.
 Three attempts is a stop.
 
-| Slice | Failure or finding | Attempts | What each showed |
+| Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
 |---|---|---|---|
 | B4a-4a part 2 | Gate: reasons did not name the last gated commit | 1, solved | First gate on `2d926c2`: every step exited 0 and D5 was clean, but the three `--explained` reasons did not name `bbff1dc` |
 | Update visibility | Flaky stream test, "no socket" | 1, solved | The fixture opened a socket before the last policy push had landed, and the push closed it (4403), as built. M1-P3-101 |
@@ -106,7 +106,7 @@ tests before the first run. Gates run on a slow Mac too: no new test above about
 
 ## Evidence
 
-| Slice | Commit | Gate | Mutations | Review |
+| Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
 |---|---|---|---|---|
 | B4a-4a part 1 | `63a1b84`, records `a437f4b` | Passed, `~/code/m1-logs/b4a-4a-1/final/`; run by hand, before the gate runner existed | 30 of 30, `~/code/m1-logs/b4a-4a-1/finish/mutants.log` | GO, notes "B4a-4a part 1 review" |
 | B4a-4a part 2 | Plan `cdd941e`, helper move `d71fa66`, build `2d926c2` (M1-P3-97), records `d8fc761` (M1-P3-98) | **GATE PASSED** on `2d926c2`, `~/code/m1-logs/b4a-4a-2/gate-1229-112239-2d926c2-50011`: worker 2652 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 264, 253 screenshots, lint, typecheck, build and hook tests exit 0. D5: 137 frozen files, 0 differ | 37 of 37 planned and 5 extra, `~/code/m1-logs/b4a-4a-2/mutants.log`; the overseer opened logs 1, 2, 3, 5, 6b and 31 | **VERDICT: GO** on `bbff1dc..2d926c2`. One low finding on a sentence in the plan, corrected in the notes, "B4a-4a part 2 review" |
@@ -144,3 +144,11 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
   before the new run. **For later gates and agents:** the Mac must stay awake; a sleep during the screenshots hangs them for ever, because `shots.mjs` waits for Chrome without a limit.
 - **3B, build 1 is closed:** GATE PASSED on `2c1c12e` (`~/code/m1-logs/b4a-4a-3b/gate-1231-140521-2c1c12e-29247`: worker 2,842 and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 files, 0 differ), **VERDICT: GO** on `3447189..2c1c12e`, no finding. Closed with M1-P3-122 and pushed right after it. **Next: build 2a, the pump,** log prefix `2a-`.
 - **For build 2a, from build 1's review:** a run's `deadline` is not cut to 2,000 ms and authors have none, so the recipient's own deadline holds for every frame; a list of authors or runs that is not empty permits nothing; a test must fail when the Channel's own check that a run is active is removed at the send.
+- **Build 1 is pushed (`74f8a71`). Build 2a is being built** from there by one builder, with the notes above in its brief. When it reports: read the diffs of `managed-stream-admission.test.ts` and `managed-stream-frames.test.ts` against section 8 of the plan, word for word; the pump's send path; and at least the logs of mutations 1, 3, 10, 11 and the budget's.
+- **Build 2a is committed as M1-P3-123** (`7b86e73`), code and its records. From the builder, on the final files: lint and typecheck exit 0; full worker run 2,975 passed, 2 skipped (`2a-full-2.log`); 143 mutations, all CAUGHT by an assertion, five controls pass.
+  I read the whole pump, `fits`, the diff of `channel.ts`, the fence `#sendManaged`, the first 200 lines of the test stage, the diffs of the three existing test files, and the logs of p1, p3, p6, p10, p11, p96, p98 and o45: each named test fails because of its mutation.
+  The changed expectations are exactly section 8 of the plan. Beside them: one header comment in `managed-stream-admission.test.ts`, and one added case in `managed-source-inventory.test.ts` (the pump sends only through `#sendManaged`). `organization.ts`, `managed-history.ts` and `managed-stream-cases.ts` are unchanged.
+- **Accepted alone:** a shared test stage that the plan does not name (`managed-stream-stage.ts`), and the export of `attributionOf`. Neither changes who sees what.
+- **To tell Pranay at the end of part 3:** with 250 open Dashboards and 50 to 90 agents changing at the same moment, one flush keeps the Channel busy for 0.4 to 0.7 s on this Mac. Far above today's use; a later saving is described in the notes ("Build 2a").
+- **For build 2b, from build 2a:** `mark()` ignores `task`; Tasks go between the first and the later changes in `#marks` and out through `#sendCounted`; `managed-stream-budget.ts` needs no change. Open mutations: 7, 71, 77, 99, 103 and the L20/L21 halves of 73 to 76, 87, 91, 94, 97.
+- **For build 3:** a second registration of an agent whose run is still active closes every socket; the page learns of the new run only by reading the list of agents after it reconnects.
