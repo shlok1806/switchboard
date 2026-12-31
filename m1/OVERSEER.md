@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Build 2b (live Tasks) is committed as M1-P3-126: gate, then security review from d9c1f95 to HEAD, records, push. Then build 3 |
+| Step | Builds 1, 2a and 2b are closed and pushed. Next: build 3, the data of the Dashboard, one builder, log prefix 3- |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`: the builder hook checks that they are the version the critic read |
-| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-129 |
+| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Each build starts from the last commit of the one before |
+| Next commit number | M1-P3-130 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/` |
 | Attempts | none on 3B's builds |
 | Waiting for Pranay | Nothing |
@@ -165,3 +165,6 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **3B, build 2b: GATE PASSED** on `24a5861` (`~/code/m1-logs/b4a-4a-3b/gate-1231-160848-24a5861-54386`: worker 3,014 and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 files, 0 differ).
   **Correction of my own reason in that gate's record:** for `managed-stream-live.test.ts` I cited "Line 101 of the approved plan's build table". I had not looked the number up, and it is wrong. The passage is the row "2b. Tasks" of the table in section 10 of `B4A4A_3B_PLAN.md`, line 971: "the Task parts of L22 and L23".
   The rest of the reason holds. The file was written in this slice, so the rule asks what it checked before and now, not for an owner's sentence. **For later gates: look every cited line up before the run.**
+- **3B, build 2b is closed: VERDICT: GO** on `d9c1f95..8f0659d`, one low finding, not to be fixed before the push. **L1:** before each question the pump reads the first waiting Task of every socket, also when that socket's window has no room. Many sockets that each wait for a different very large Task make every flush slow (60 to 73 ms for 50 sockets, measured by the builder; not measured for more). Confirmed in `#askAboutMarks` and `#firstTask`. It discloses nothing.
+  **Decided alone:** recorded in STATUS, open decision 2, with the reviewer's remedy (remember the length with the mark), because it needs the same limits before any deployment and changes neither access nor scope. The reviewer also judged the reasons of the gate for the changed test files, and they hold, apart from the corrected line number.
+  Closed with M1-P3-129 and pushed right after it. **Next: build 3, the Dashboard's data,** log prefix `3-`.

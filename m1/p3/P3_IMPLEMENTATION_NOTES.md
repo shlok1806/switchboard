@@ -3535,3 +3535,8 @@ A linked Channel now also sends `task` frames: when a Task changes, everybody co
 - **3:** a page must read the Tasks after every connection, also because a deletion gives no frame and an eviction loses the marks.
 - **The slice for OD-30:** the write that makes a Claim Stale will be live without a change to the pump.
 - **The slice that applies OD-18 to Tasks:** `task` in the pump's host is one value for all recipients. A login that only some may see needs a value for each recipient, and the reading that sockets share must then stop before the login.
+
+**Review, gate and close of build 2b.** Gate passed on `24a5861`: worker 3,014 passed and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 frozen files with 0 differences. Independent security review of `d9c1f95..8f0659d`: **GO**, no bypass, no leak, no weakened test. One low finding, about cost only:
+- **L1, sockets that wait for different very large Tasks make every flush slow.** Before each question the pump reads the first waiting Task of every socket, also when the window has no room. For 50 such sockets the builder measured 60 to 73 ms for one flush, against 3 ms; more sockets were not measured. The remedy, before any deployment: remember the length with the mark, and clear it when the Task is marked again. It is part of STATUS, open decision 2.
+
+The reviewer did not measure load, and did not test a relink to a second Workspace with Task frames. For that it relied on the code, on the tests of build 2a with Events, and on the new test of an unlink while a Task waits.
