@@ -28,6 +28,7 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - B4a-4a part 3, step 3B, build 1 of 5 done (M1-P3-119): the Organization answers what a live stream may send. Nothing uses it yet. Notes: "The live step".
   - B4a-4a part 3, step 3B, build 2a of 5 done (M1-P3-123): a linked Channel sends new Updates, other Events and changes of agents live. Tasks and the Dashboard follow. Notes: "The live step", "Build 2a".
   - B4a-4a part 3, step 3B, build 2b of 5 done (M1-P3-126): changed Tasks are sent live too. Notes: "Build 2b".
+  - B4a-4a part 3, step 3B, build 3 of 5 built (M1-P3-130): the Dashboard follows a linked Channel live and names Persons by the rule of the Workspace page. Its gate and review are in OVERSEER.md.
   - The rest of step 3B, to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.

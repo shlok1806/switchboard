@@ -9,14 +9,14 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Builds 1, 2a and 2b are closed and pushed. Next: build 3, the data of the Dashboard, one builder, log prefix 3- |
+| Step | Build 3 (the data of the Dashboard) is committed as M1-P3-130: gate, then security review from 32372f7 to HEAD, records, push. Then build 4 |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-130 |
+| Next commit number | M1-P3-132 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/` |
 | Attempts | none on 3B's builds |
-| Waiting for Pranay | Nothing |
+| Waiting for Pranay | Question 13, about "Share raw turns" on linked Channels. It blocks nothing |
 | Limit for this session | Pranay's goal of 2026-12-29 (OD-22, OD-25, OD-30): build and push Update visibility (done), slice 3b (done), B4a-4a part 3 and slice 4b, each with GATE PASSED, the D5 result and VERDICT: GO shown; or stop with a question; or 60 turns. Do not build part 4; planning it is allowed |
 
 Pranay approved the B4a-4a plan, `m1/p3/B4A4A_PLAN.md`, with its four parts. For each part that is still to
@@ -168,3 +168,12 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **3B, build 2b is closed: VERDICT: GO** on `d9c1f95..8f0659d`, one low finding, not to be fixed before the push. **L1:** before each question the pump reads the first waiting Task of every socket, also when that socket's window has no room. Many sockets that each wait for a different very large Task make every flush slow (60 to 73 ms for 50 sockets, measured by the builder; not measured for more). Confirmed in `#askAboutMarks` and `#firstTask`. It discloses nothing.
   **Decided alone:** recorded in STATUS, open decision 2, with the reviewer's remedy (remember the length with the mark), because it needs the same limits before any deployment and changes neither access nor scope. The reviewer also judged the reasons of the gate for the changed test files, and they hold, apart from the corrected line number.
   Closed with M1-P3-129 and pushed right after it. **Next: build 3, the Dashboard's data,** log prefix `3-`.
+- **Build 2b is pushed (`32372f7`). Build 3, the Dashboard's data, is being built** from there by one builder, log prefix `3-`. When it reports: no worker source changed; no existing Dashboard test changed; names only from the Workspace roster, replaced and never merged; everything cleared when access is gone, also against late answers; the Takeover tests with and without names; unlinked Channels unchanged; and that the 253 screenshots are the same.
+- **Build 3 is committed as M1-P3-130,** code and its records. From the builder, on the final files: Dashboard lint, typecheck and build exit 0; 348 tests passed in 33 files (265 before, 83 new); 116 mutations, all CAUGHT by an assertion, one control passes. No Worker source and no existing test changed.
+  I read `linked.ts`, the diffs of `http.ts`, `source.ts`, `store.tsx`, `history.ts`, `App.tsx`, the components and the views, and the logs of p37, p38, p118, o1, o3, o13 and o83.
+- **I corrected one false sentence of the builder's notes** before the commit: "The Channel refuses the change" (of the proxy mode). The Channel accepts it from the owner (`channel.ts`, `agent.proxy-mode`; `managed-agent-controls.test.ts` sets it).
+- **QUESTION 13 for Pranay, blocks nothing.** On a linked Channel the owner of an agent can choose "Share raw turns" on its page, today and before this build. The Channel stores it, but refuses raw turns in every mode while it is linked, so nothing raw is shared. The page never learns the mode, so it goes on offering "Share raw turns" and never the way back. If the Channel is unlinked later, the stored mode counts again. The plan lists this as a known limit ("That is so today").
+  Options: (a) leave the entry out on linked Channels until the slice that opens raw turns; (b) show the owner the mode, so that they can switch back, which changes what the Channel tells; (c) leave it. **Recommendation: (a).** Ask with the next batch, at the latest when part 3 ends.
+- **Screenshots, decided alone:** 249 of 253 are byte-identical to the last gate's; four pictures of artifact pages differ in 2 to 27 pixels by one step of 255. The builder drew the old code six times: seven artifact pictures vary by that one step from run to run, all four among them or matched by an exact file of the old code, except the exact bytes of `ready-artifact-light-1440`, a picture that the old code varies too (`3-shots-noise.log`). No source of those pages changed. So this is drawing noise and not a changed picture.
+- **Accepted alone, differences from the plan:** `resync` as four reads; the sentence for missing Local history; a 401 counts as a refusal; the load waits at most 1.5 s for names; one more search for the Workspace after "Try again" succeeded, because the stored ID is forgotten when access is gone. None changes who sees what. To tell Pranay: on every Channel the Takeover dialog now remembers who was chosen, as the plan says; if that agent leaves the list, nothing is chosen.
+- **For build 4:** `rememberWorkspace(repo, workspaceId)` with the repo in its `channelKey` form; mutation 67.
