@@ -3478,3 +3478,9 @@ A mere sign of life of an agent goes at most every 15 s. A broadcast that change
 - **Part 4:** the CLI must read the list of agents over HTTP.
 - **B4a-5:** the Hosts page fails on a linked Channel that has a Host.
 - **B4a-6:** until `m1_agent_executions` is pruned, every window reads one row for each agent that ever registered.
+
+**Review, gate and close of build 2a.** Gate passed on `2e2c81e`: worker 2,975 passed and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 frozen files with 0 differences. Independent security review of `74f8a71..2e2c81e`: **GO**, no bypass, no leak, no weakened test. Two low notes:
+- Two table headers in `m1/OVERSEER.md` had been overwritten. Restored in M1-P3-125.
+- **A stream that starts far behind can trigger the large history search.** A member who opens sockets with different low `?after=` values starts one search for each distinct cursor, at most eight in a flush. Each socket then catches up or gets a `reload`, so repeating it needs new connections, and sockets that are nearly caught up are served first. It is the same class as finding L1 of step 3A, and is part of STATUS, open decision 2.
+
+The reviewer did not check real hibernation, backpressure or clock differences in production. Real 5 s leases beside the pump run only in the admission tests, because the shared stage gives its sockets a longer lease.

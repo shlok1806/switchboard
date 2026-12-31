@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Build 2a (the pump) is committed as M1-P3-123: gate, then security review from 74f8a71 to HEAD, records, push. Then build 2b |
+| Step | Builds 1 and 2a are closed and pushed. Next: build 2b, live Tasks, one builder, log prefix 2b- |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`: the builder hook checks that they are the version the critic read |
-| Builds start from | Build 1: M1-P3-118. Build 2a: 74f8a71 (M1-P3-122). Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-125 |
+| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Each build starts from the last commit of the one before |
+| Next commit number | M1-P3-126 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/` |
 | Attempts | none on 3B's builds |
 | Waiting for Pranay | Nothing |
@@ -91,7 +91,7 @@ In `m1/DECISIONS.md` (OD-1 to OD-39 so far). Do not copy them here. **No questio
 One row for each failure or finding that needed a fix, under one name, across builders and sessions.
 Three attempts is a stop.
 
-| Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
+| Slice | Failure or finding | Attempts | What each showed |
 |---|---|---|---|
 | B4a-4a part 2 | Gate: reasons did not name the last gated commit | 1, solved | First gate on `2d926c2`: every step exited 0 and D5 was clean, but the three `--explained` reasons did not name `bbff1dc` |
 | Update visibility | Flaky stream test, "no socket" | 1, solved | The fixture opened a socket before the last policy push had landed, and the push closed it (4403), as built. M1-P3-101 |
@@ -106,7 +106,7 @@ tests before the first run. Gates run on a slow Mac too: no new test above about
 
 ## Evidence
 
-| Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
+| Slice | Commit | Gate | Mutations | Review |
 |---|---|---|---|---|
 | B4a-4a part 1 | `63a1b84`, records `a437f4b` | Passed, `~/code/m1-logs/b4a-4a-1/final/`; run by hand, before the gate runner existed | 30 of 30, `~/code/m1-logs/b4a-4a-1/finish/mutants.log` | GO, notes "B4a-4a part 1 review" |
 | B4a-4a part 2 | Plan `cdd941e`, helper move `d71fa66`, build `2d926c2` (M1-P3-97), records `d8fc761` (M1-P3-98) | **GATE PASSED** on `2d926c2`, `~/code/m1-logs/b4a-4a-2/gate-1229-112239-2d926c2-50011`: worker 2652 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 264, 253 screenshots, lint, typecheck, build and hook tests exit 0. D5: 137 frozen files, 0 differ | 37 of 37 planned and 5 extra, `~/code/m1-logs/b4a-4a-2/mutants.log`; the overseer opened logs 1, 2, 3, 5, 6b and 31 | **VERDICT: GO** on `bbff1dc..2d926c2`. One low finding on a sentence in the plan, corrected in the notes, "B4a-4a part 2 review" |
@@ -152,3 +152,7 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **To tell Pranay at the end of part 3:** with 250 open Dashboards and 50 to 90 agents changing at the same moment, one flush keeps the Channel busy for 0.4 to 0.7 s on this Mac. Far above today's use; a later saving is described in the notes ("Build 2a").
 - **For build 2b, from build 2a:** `mark()` ignores `task`; Tasks go between the first and the later changes in `#marks` and out through `#sendCounted`; `managed-stream-budget.ts` needs no change. Open mutations: 7, 71, 77, 99, 103 and the L20/L21 halves of 73 to 76, 87, 91, 94, 97.
 - **For build 3:** a second registration of an agent whose run is still active closes every socket; the page learns of the new run only by reading the list of agents after it reconnects.
+- **3B, build 2a is closed:** GATE PASSED on `2e2c81e` (`~/code/m1-logs/b4a-4a-3b/gate-1231-152237-2e2c81e-99067`: worker 2,975 and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 files, 0 differ). **VERDICT: GO** on `74f8a71..2e2c81e`, two low notes, neither to be fixed before the push:
+  1. Two table headers of this file were overwritten by a `sed` of mine in M1-P3-124 (Attempts and Evidence). Confirmed and restored in M1-P3-125. **When changing one line with `sed`, name its line number.**
+  2. A member can open sockets with different low `?after=` values, and each distinct cursor starts its own search of the history, at most eight in one flush. Same class as finding L1 of 3A; added to STATUS, open decision 2, for the final review.
+  Closed with M1-P3-125 and pushed right after it. **Next: build 2b, live Tasks.**
