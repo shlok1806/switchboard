@@ -6265,6 +6265,8 @@ export class Channel extends DurableObject<Env> {
         return association?.active === 1 ? association.executionId : undefined;
       },
       agent: (id) => this.agents.find(id),
+      // `GET /api/tasks/:n` answers with this very value (`Tasks.get`), the claimer's login included (OD-26).
+      task: (number) => this.tasks.read(number),
       ask: async ({ channel, ...question }) => {
         const { workspace, generation } = this.binding;
         const organizationId = workspace ? workspaceParent(workspace) : null;

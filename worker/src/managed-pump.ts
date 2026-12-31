@@ -4,7 +4,7 @@
 // `Channel.#sendManaged` checks every single send. A mark only says that something may wait: what is
 // sent is always read from storage, and a flush starts from a timer, never in the step of the mark, so
 // that an Update's stamp is written by then.
-import type { Agent, AgentId, ChannelEvent, StreamMessage } from "../../shared/src/index";
+import type { Agent, AgentId, ChannelEvent, StreamMessage, Task, TaskNumber } from "../../shared/src/index";
 import { isLocalEvent, MAX_STREAM_REPLAY } from "../../shared/src/index";
 import type { SafeAgent } from "../../shared/src/m1";
 import { managedStoredEvent } from "./managed-history";
@@ -49,6 +49,7 @@ export interface StreamNotes {
 export type ManagedStreamMessage =
   | { type: "event"; event: SafeUpdate | NonNullable<ReturnType<typeof managedStoredEvent>> }
   | { type: "agent"; agent: SafeAgent }
+  | { type: "task"; task: Task }
   | { type: "reload" };
 
 /** The Channel's side: reading rows, asking the Organization, the time, and the one way to send. */
@@ -79,6 +80,8 @@ export interface PumpHost<Socket> {
   /** The agent's active run on this Channel. */
   run(agent: AgentId): string | undefined;
   agent(agent: AgentId): Agent | null;
+  /** The Task as it is stored now, by the same code as `GET /api/tasks/:n`, or null. */
+  task(number: TaskNumber): Task | null;
   /** The Organization's answer to one flush, or null when it refuses the whole question. */
   ask(
     question: Pick<StreamFlush, "recipients" | "authors" | "runs"> & { channel: string },
@@ -95,6 +98,8 @@ interface Stream {
   /** Agents whose visible state changed, and those that only gave a sign of life. In the order of their marks. */
   changed: Set<AgentId>;
   slow: Set<AgentId>;
+  /** Tasks that were written, in the order of their marks. */
+  tasks: Set<TaskNumber>;
   /** When each agent was last sent, for as long as that holds back a slow mark. */
   shown: Map<AgentId, number>;
   /** The share of agents and Tasks, and the agents that had their first change in this window. */
@@ -106,6 +111,8 @@ interface Stream {
   backlog: number;
   delay: Delay | null;
 }
+/** What waits of one kind. A change is a further one ("other") if its agent had one in this window. */
+type Marks = { counted: "first" | "other"; agents: AgentId[] } | { counted: "task"; tasks: TaskNumber[] };
 interface Delay {
   ms: number;
   until: number;
@@ -152,7 +159,11 @@ interface Facts {
   question: Question;
   authors: Set<string>;
   runs: Map<AgentId, StreamFlushAnswer["runs"][number]>;
+  /** The Tasks read since the answer came, which is one step. */
+  tasks: TaskFrames;
 }
+/** Tasks read in one synchronous step, so that many sockets read each of them once. Never kept past an `await`. */
+type TaskFrames = Map<TaskNumber, Pick<Frame, "message" | "bytes"> | null>;
 /** One frame on its way: how long the answer behind it holds, and whether its sockets and authors still stand. */
 interface Frame {
   message: ManagedStreamMessage;
@@ -179,12 +190,22 @@ export class ManagedPump<Socket extends object> {
 
   constructor(readonly host: PumpHost<Socket>) {}
 
-  /** Something was broadcast. Nothing is sent here, and nothing but Events and agents counts. */
+  /** Something was broadcast. Nothing is sent here, and nothing but Events, agents and Tasks counts. */
   mark(message: StreamMessage): void {
     if (message.type === "event") {
       if (!isLocalEvent(message.event) && this.host.sockets().some((socket) => !this.#refused(socket, "events")))
         this.wake();
     } else if (message.type === "agent") this.#markAgent(message.agent);
+    else if (message.type === "task") this.#markTask(message.task.number);
+  }
+
+  /** Only which Task it is: a mark that is there already keeps its place, and the latest state is sent. */
+  #markTask(number: TaskNumber): void {
+    for (const socket of this.host.sockets()) {
+      if (this.#refused(socket, "tasks")) continue;
+      this.#stream(socket).tasks.add(number);
+      this.wake();
+    }
   }
 
   /** The agent's stored state was written without a broadcast. `changed` says whether a reader sees a difference. */
@@ -247,6 +268,7 @@ export class ManagedPump<Socket extends object> {
       stream = {
         changed: new Set(),
         slow: new Set(),
+        tasks: new Set(),
         shown: new Map(),
         window: null,
         events: null,
@@ -335,7 +357,7 @@ export class ManagedPump<Socket extends object> {
     }
     this.#askAboutMarks(readers, question, run);
 
-    const asking = readers.filter(({ asks }) => asks.events || asks.agents);
+    const asking = readers.filter(({ asks }) => asks.events || asks.agents || asks.tasks);
     const calls: Reader<Socket>[][] = [];
     for (let i = 0; i < asking.length; i += MAX_FLUSH_RECIPIENTS) calls.push(asking.slice(i, i + MAX_FLUSH_RECIPIENTS));
     const settled = await Promise.allSettled(
@@ -480,7 +502,8 @@ export class ManagedPump<Socket extends object> {
 
   /**
    * Adds the agents that some socket could be sent now: first changes, then further ones, then signs of
-   * life. What no socket can send yet is not asked about; the timer is set to when that changes.
+   * life. And asks for Tasks where the first one that waits has room. What no socket can send yet is not
+   * asked about; the timer is set to when that changes.
    */
   #askAboutMarks(
     readers: readonly Reader<Socket>[],
@@ -493,15 +516,23 @@ export class ManagedPump<Socket extends object> {
       if (!gone.has(agent)) gone.set(agent, run(agent) === undefined || this.#gone(agent));
       return gone.get(agent);
     };
-    const ready: [Reader<Socket>, AgentId][][] = [[], [], []];
+    const read: TaskFrames = new Map();
+    const ready: [Reader<Socket>, AgentId][][] = [];
     for (const reader of readers) {
       const { stream } = reader;
       for (const marks of [stream.changed, stream.slow]) for (const id of marks) if (over(id)) marks.delete(id);
-      for (const [order, { counted, agents }] of this.#marks(stream).entries()) {
-        const due = agents.filter((agent) => this.#isDue(stream, agent, now));
+      for (const [order, marks] of this.#marks(stream).entries()) {
+        ready[order] ??= [];
+        if (marks.counted === "task") {
+          const first = this.#firstTask(stream, marks.tasks, read);
+          // An Event with a Task number may have asked for the same right already.
+          if (first && this.#fits(stream, "task", first.bytes, now)) reader.asks.tasks = true;
+          continue;
+        }
+        const due = marks.agents.filter((agent) => this.#isDue(stream, agent, now));
         if (due.length === 0) continue;
-        if (this.#fits(stream, counted, AGENT_FRAME_BYTES, now))
-          for (const agent of due) ready[order]?.push([reader, agent]);
+        if (this.#fits(stream, marks.counted, AGENT_FRAME_BYTES, now))
+          for (const agent of due) ready[order].push([reader, agent]);
       }
     }
     for (const [reader, agent] of ready.flat()) {
@@ -516,14 +547,35 @@ export class ManagedPump<Socket extends object> {
     }
   }
 
-  /** What waits for a socket, in the order it is sent. A change is a further one if its agent had one in this window. */
-  #marks({ changed, slow, window }: Stream): { counted: Counted; agents: AgentId[] }[] {
+  /** What waits for a socket, in the order it is sent. */
+  #marks({ changed, slow, tasks, window }: Stream): Marks[] {
     const again = (agent: AgentId) => window?.firsts.has(agent) ?? false;
     return [
       { counted: "first", agents: [...changed].filter((agent) => !again(agent)) },
+      { counted: "task", tasks: [...tasks] },
       { counted: "other", agents: [...changed].filter(again) },
       { counted: "other", agents: [...slow] },
     ];
+  }
+  /** The frame of a Task as it is stored now, or null when it is stored no more. */
+  #task(number: TaskNumber, read: TaskFrames): Pick<Frame, "message" | "bytes"> | null {
+    let frame = read.get(number);
+    if (frame === undefined) {
+      const task = this.host.task(number);
+      const message = task && { type: "task" as const, task };
+      frame = message && { message, bytes: sizeOf(message) };
+      read.set(number, frame);
+    }
+    return frame;
+  }
+  /** The first Task that waits and is still stored. The marks of deleted ones before it are dropped. */
+  #firstTask(stream: Stream, tasks: readonly TaskNumber[], read: TaskFrames) {
+    for (const number of tasks) {
+      const frame = this.#task(number, read);
+      if (frame) return frame;
+      stream.tasks.delete(number);
+    }
+    return null;
   }
   #gone(agent: AgentId): boolean {
     return (this.host.agent(agent)?.presence ?? "gone") === "gone";
@@ -563,6 +615,7 @@ export class ManagedPump<Socket extends object> {
           return agent === undefined ? [] : [[agent, run] as const];
         }),
       ),
+      tasks: new Map(),
     };
     for (const [position, reader] of call.entries()) {
       // An answer counts only under the very policy of the socket's lease. A lease renewed meanwhile
@@ -592,10 +645,11 @@ export class ManagedPump<Socket extends object> {
       stream.changed.clear();
       stream.slow.clear();
     }
+    if (refused.includes("tasks")) stream.tasks.clear();
     const until = Math.min(askedAt + ANSWER_MS, answer?.deadline ?? 0);
     const sent =
       (!answer?.events || !reader.group || this.#sendEvents(reader, reader.group, facts, until, answer.tasks)) &&
-      (!answer?.agents || this.#sendAgents(reader, facts, until));
+      (!answer || this.#sendMarks(reader, answer, facts, until));
     if (sent) stream.delay = null;
     else this.#delay(reader);
   }
@@ -705,39 +759,83 @@ export class ManagedPump<Socket extends object> {
     return true;
   }
 
-  /** Sends the agents that wait, as they are stored now. False when a send was refused. */
-  #sendAgents(reader: Reader<Socket>, { question, runs }: Facts, until: number): boolean {
-    const { host } = this;
-    const { stream, holds } = reader;
-    const now = host.now();
-    const drop = (agent: AgentId) => {
-      stream.changed.delete(agent);
-      stream.slow.delete(agent);
-    };
+  /**
+   * Sends the agents and Tasks that wait, as they are stored now, each kind only if this recipient's own
+   * answer grants it. False when a send was refused.
+   */
+  #sendMarks(
+    reader: Reader<Socket>,
+    granted: Record<"agents" | "tasks", boolean>,
+    facts: Facts,
+    until: number,
+  ): boolean {
+    if (granted.agents) this.#dropAgents(reader.stream, facts);
+    for (const marks of this.#marks(reader.stream)) {
+      const done =
+        marks.counted === "task"
+          ? !granted.tasks || this.#sendTasks(reader, marks.tasks, facts, until)
+          : !granted.agents || this.#sendAgents(reader, marks.counted, marks.agents, facts, until);
+      if (!done) return false;
+    }
+    return true;
+  }
+
+  /** Drops the marks of agents that cannot be shown: gone, without an active run, or not admitted. */
+  #dropAgents(stream: Stream, { question, runs }: Facts): void {
     for (const agent of [...stream.changed, ...stream.slow]) {
-      const executionId = host.run(agent);
+      const executionId = this.host.run(agent);
       // Asked about and not admitted: about a run that began since then, nobody was asked.
       const denied = !runs.has(agent) && question.runs.get(agent)?.executionId === executionId;
-      if (executionId === undefined || denied || this.#gone(agent)) drop(agent);
+      if (executionId === undefined || denied || this.#gone(agent)) this.#dropAgent(stream, agent);
     }
-    for (const { counted, agents } of this.#marks(stream))
-      for (const id of agents) {
-        const run = runs.get(id);
-        const agent = host.agent(id);
-        // Without an answer about it the mark is new, and has its own flush.
-        if (!run || !agent || !this.#isDue(stream, id, now)) continue;
-        const message = { type: "agent" as const, agent: safeAgent(agent, run.target) };
-        const outcome = this.#sendCounted(reader, counted, {
-          message,
-          bytes: sizeOf(message),
-          ...this.#whileRunning(holds, id, question, until, run.deadline),
-        });
+  }
+  #dropAgent({ changed, slow }: Stream, agent: AgentId): void {
+    changed.delete(agent);
+    slow.delete(agent);
+  }
+
+  /** False when a send was refused. What finds no room stays, and waits for the next window. */
+  #sendAgents(
+    reader: Reader<Socket>,
+    counted: "first" | "other",
+    agents: readonly AgentId[],
+    { question, runs }: Facts,
+    until: number,
+  ): boolean {
+    const { stream, holds } = reader;
+    const now = this.host.now();
+    for (const id of agents) {
+      const run = runs.get(id);
+      const agent = this.host.agent(id);
+      // Without an answer about it the mark is new, and has its own flush.
+      if (!run || !agent || !this.#isDue(stream, id, now)) continue;
+      const message = { type: "agent" as const, agent: safeAgent(agent, run.target) };
+      const outcome = this.#sendCounted(reader, counted, {
+        message,
+        bytes: sizeOf(message),
+        ...this.#whileRunning(holds, id, question, until, run.deadline),
+      });
+      if (outcome === "refused") return false;
+      if (outcome === "full") break;
+      this.#dropAgent(stream, id);
+      stream.shown.set(id, now);
+      if (counted === "first") stream.window?.firsts.add(id);
+    }
+    return true;
+  }
+
+  /** The same for Tasks. One that finds no room is the first of the next window, and those behind it wait too. */
+  #sendTasks(reader: Reader<Socket>, tasks: readonly TaskNumber[], { tasks: read }: Facts, until: number): boolean {
+    const { stream, holds } = reader;
+    for (const number of tasks) {
+      const frame = this.#task(number, read);
+      if (frame) {
+        const outcome = this.#sendCounted(reader, "task", { ...frame, until, holds });
         if (outcome === "refused") return false;
         if (outcome === "full") break;
-        drop(id);
-        stream.shown.set(id, now);
-        if (counted === "first") stream.window?.firsts.add(id);
       }
+      stream.tasks.delete(number);
+    }
     return true;
   }
 

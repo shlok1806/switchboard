@@ -4,7 +4,7 @@
 // the policy comes before that, because the first `open` waits until every change has reached the Channel.
 import { runInDurableObject } from "cloudflare:test";
 import { expect, vi } from "vitest";
-import { type AgentId, agentIdFor, type ChannelEvent } from "../../shared/src/index";
+import { type AgentId, agentIdFor, type ChannelEvent, type Task } from "../../shared/src/index";
 import type { OrganizationCommand, PersonActor } from "../../shared/src/m1";
 import { HISTORY_INDEXES, type HistoryIndex } from "../src/channel";
 import type { ManagedPump, StreamNotes } from "../src/managed-pump";
@@ -35,7 +35,12 @@ export const READING = ["workspace.read", "channel.history.read", "channel.updat
 export const NO_TASKS = [...READING, "channel.update.write", "channel.subscribe"];
 export const without = (...actions: string[]) => SUBSCRIBE.filter((action) => !actions.includes(action));
 
-export type Inside = Frames & { managedPump: ManagedPump<WebSocket> };
+export type Inside = Frames & {
+  managedPump: ManagedPump<WebSocket>;
+  tasks: { write(task: Task): void; read(number: number): Task | null; remove(number: number, via: string): void };
+  staleClaims: { presenceChanged(id: AgentId, presence: string): void };
+  broadcast(message: unknown): void;
+};
 export const within = <T>(f: Fixture, work: (object: Inside, state: DurableObjectState) => T | Promise<T>) =>
   insideFrames(f, (object, state) => work(object as Inside, state));
 
@@ -51,6 +56,7 @@ export interface Frame {
     task?: number;
   };
   agent?: { id: string; presence: string; [key: string]: unknown };
+  task?: Task;
 }
 type Reply = { ok: true; value: StreamFlushAnswer; policyRevision: number } | { ok: false; reason: string };
 type Around = (
@@ -274,9 +280,12 @@ export const newest = (f: Fixture) =>
     (_object, state) =>
       state.storage.sql.exec<{ seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM events").one().seq,
   );
-/** The texts of the Updates, or the type of any other frame, in the order they were sent. */
+/** The texts of the Updates, or what any other frame is about, in the order they were sent. */
 export const said = (frames: readonly Frame[]) =>
-  frames.map(({ type, event, agent }) => event?.payload.text ?? event?.type ?? agent?.id ?? type);
+  frames.map(
+    ({ type, event, agent, task }) =>
+      event?.payload.text ?? event?.type ?? agent?.id ?? (task ? `#${task.number}` : type),
+  );
 
 // People and agents.
 
@@ -472,6 +481,45 @@ export const change = (f: Fixture, ids: readonly AgentId[], value: string) =>
   within(f, (object, state) => {
     for (const id of ids) presence(object, state, id, value);
   });
+
+/** A Task as a sync with GitHub makes it. */
+export const issue = (number: number, part: Partial<Task> = {}): Task => ({
+  number,
+  title: `Task ${number}`,
+  description: "",
+  labels: [],
+  blockedBy: [],
+  subtasks: [],
+  subtasksDone: 0,
+  steps: [],
+  stepsDone: 0,
+  url: `https://example.test/issues/${number}`,
+  status: "open",
+  updatedAt: new Date().toISOString(),
+  ...part,
+});
+/** One whose frame has exactly this many bytes. */
+export function sized(number: number, bytes: number): Task {
+  const size = (task: Task) => new TextEncoder().encode(JSON.stringify({ type: "task", task })).length;
+  const task = issue(number, { description: "x".repeat(bytes - size(issue(number))) });
+  expect(size(task)).toBe(bytes);
+  return task;
+}
+/** These numbers, each as `make` gives it. */
+export const many = (from: number, count: number, make: (number: number) => Task = issue) =>
+  Array.from({ length: count }, (_, index) => make(from + index));
+/** Stores Tasks by the one method that every change of a Task goes through, and which broadcasts it. */
+export const writeTasks = (f: Fixture, tasks: readonly Task[]) =>
+  within(f, (object) => {
+    for (const task of tasks) object.tasks.write(task);
+  });
+/** As if GitHub had been read before: only then do the routes of Tasks answer without it. */
+export const synced = (f: Fixture) =>
+  within(
+    f,
+    (_object, state) =>
+      void state.storage.sql.exec("INSERT OR REPLACE INTO task_sync VALUES('syncedAt',?)", new Date().toISOString()),
+  );
 
 export interface Kind {
   type?: string;

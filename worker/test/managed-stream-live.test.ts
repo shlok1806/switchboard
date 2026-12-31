@@ -3,8 +3,9 @@
 // itself (managed-stream-stage.ts), so that none waits for real time.
 import { env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentId, RegisterAgentRequest } from "../../shared/src/index";
+import type { AgentId, RegisterAgentRequest, Task } from "../../shared/src/index";
 import { safeAgent } from "../src/managed-projection";
+import { FakeGitHub } from "./fake-github";
 import { M1_ORIGIN } from "./m1-helpers";
 import { attached, closeClients, edit, hook, setLease } from "./managed-stream-cases";
 import {
@@ -19,6 +20,8 @@ import {
   heartbeat,
   type Inside,
   indexes,
+  issue,
+  many,
   member,
   NO_TASKS,
   newest,
@@ -30,11 +33,14 @@ import {
   type Stage,
   type Stream,
   said,
+  sized,
   stage,
   store,
+  synced,
   wake,
   within,
   without,
+  writeTasks,
 } from "./managed-stream-stage";
 
 beforeEach(reset);
@@ -47,6 +53,9 @@ afterEach(() => {
 const FLUSH = 250;
 const agents = (frames: readonly Frame[]) => frames.filter(({ type }) => type === "agent");
 const events = (frames: readonly Frame[]) => frames.filter(({ type }) => type === "event");
+const tasks = (frames: readonly Frame[]) => frames.filter(({ type }) => type === "task");
+/** What `said` gives for these Tasks. */
+const numbers = (from: number, count: number) => many(from, count).map(({ number }) => `#${number}`);
 const elsewhere = (f: Stage["f"]) => `${f.organizationId}:${crypto.randomUUID()}`;
 const passes = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
@@ -160,6 +169,29 @@ describe("who gets what", () => {
     expect(s.frames(reader)).toMatchObject([{ type: "agent", agent: { id: s.f.targetId, presence: "idle" } }]);
     expect(s.frames(refused)).toEqual([]);
     await s.expectOpen(refused);
+  });
+
+  it("L5b sends task only with task.read, whoever else is on the same flush", async () => {
+    const s = await stage();
+    const plain = await agent(s.f, "plain", NO_TASKS);
+    const before = await s.open(plain.token);
+    const reader = await s.open(s.f.token);
+    const last = await s.open(plain.token);
+    // An Update beside it, so that the answer has an author, and each of them has a right to something.
+    await post(s.f, s.f.token, "for all");
+    const task = issue(7, { description: "the text of the Issue" });
+    await writeTasks(s.f, [task]);
+    expect(s.frames()).toEqual([]);
+    await s.advance(FLUSH);
+    expect(s.questions).toHaveLength(1);
+    expect(said(s.frames(reader))).toEqual(["for all", "#7"]);
+    expect(s.frames(reader)[1]).toEqual({ type: "task", task });
+    for (const stream of [before, last]) {
+      expect(said(s.frames(stream))).toEqual(["for all"]);
+      expect((await cursor(s.f, stream)).refused).toEqual(["tasks"]);
+      await s.expectOpen(stream);
+    }
+    expect((await cursor(s.f, reader)).refused).toBeUndefined();
   });
 
   it("L6 makes one Organization call for 50 sockets and 20 Events", async () => {
@@ -1191,12 +1223,19 @@ describe("how much a socket is sent", () => {
       const { host } = object.managedPump;
       const { fits } = host;
       host.fits = (sent, kind, bytes) => {
-        const yes = answer(fits(sent, kind, bytes), received.first + received.other);
+        const yes = answer(fits(sent, kind, bytes), received.first + received.other + received.tasks);
         last = { sent: { ...sent }, kind, bytes, yes };
         return yes;
       };
     });
     s.hooks.sending = (_ws, frame, bytes) => {
+      if (frame.task) {
+        const right = { sent: { ...received }, kind: "task", bytes, yes: true };
+        if (JSON.stringify(last) !== JSON.stringify(right)) wrong.push({ last, right });
+        received.tasks++;
+        received.taskBytes += bytes;
+        last = undefined;
+      }
       if (!frame.agent) return;
       const kind = last?.kind === "first" ? "first" : "other";
       const right = { sent: { ...received }, kind, bytes, yes: true };
@@ -1268,6 +1307,610 @@ describe("how much a socket is sent", () => {
     expect(said(s.frames(stream))).toEqual(["before them", ...ids]);
     expect(wrong).toEqual([]);
     await s.expectOpen(stream);
+  });
+
+  it("sends first changes, then Tasks, then further changes, then signs of life", async () => {
+    const s = await stage();
+    const [again, alive, fresh] = (await crowd(s.f, 3)).map(({ agent }) => agent) as [AgentId, AgentId, AgentId];
+    await within(s.f, (object) => rebroadcast(object, alive));
+    const stream = await s.open(s.f.token);
+    await change(s.f, [again], "idle");
+    await s.advance(FLUSH);
+    s.clear();
+    // The marks come in the opposite order.
+    await within(s.f, (object) => rebroadcast(object, alive));
+    await change(s.f, [again], "live");
+    await writeTasks(s.f, many(1, 2));
+    await change(s.f, [fresh], "idle");
+    await post(s.f, s.f.token, "an Event");
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual(["an Event", fresh, "#1", "#2", again, alive]);
+    expect(s.questions).toHaveLength(1);
+  });
+  it("L16c sends a changed agent in the next flush after Tasks have used up their part", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(
+      s.f,
+      many(1, 200, (number) => sized(number, 3 * 1024)),
+    );
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual(numbers(1, 32));
+    await s.advance(1000);
+    expect(s.frames(stream)).toHaveLength(32);
+    await change(s.f, [s.f.targetId], "idle");
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(32))).toEqual([s.f.targetId]);
+    await s.expectOpen(stream);
+  });
+  it("L16c sends 60 changed agents before the first of 200 Tasks, and then 40 Tasks", async () => {
+    const s = await stage();
+    const ids = (await crowd(s.f, 60)).map(({ agent }) => agent);
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, many(1, 200));
+    await change(s.f, ids, "idle");
+    await s.advance(WINDOW);
+    expect(said(s.frames(stream))).toEqual([...ids, ...numbers(1, 40)]);
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(100))).toEqual(numbers(41, 50));
+  });
+  it("L20 sends a Task of 300 KB first in the next window, and lets a changed agent and an Event pass there", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(1), issue(2), sized(3, 300 * 1024), issue(4)]);
+    await s.advance(WINDOW + FLUSH - 1);
+    // The small one behind it waits with it.
+    expect(said(s.frames(stream))).toEqual(["#1", "#2"]);
+    await s.advance(1);
+    expect(said(s.frames(stream).slice(2))).toEqual(["#3"]);
+    await change(s.f, [s.f.targetId], "idle");
+    await post(s.f, s.f.token, "an Event");
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(3))).toEqual(["an Event", s.f.targetId]);
+    await s.advance(WINDOW - FLUSH - 1);
+    expect(s.frames(stream)).toHaveLength(5);
+    await s.advance(1);
+    expect(said(s.frames(stream).slice(5))).toEqual(["#4"]);
+    await s.expectOpen(stream);
+  });
+  it("L20 sends one Task of 300 KB in each window when several wait", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(
+      s.f,
+      many(1, 3, (number) => sized(number, 300 * 1024)),
+    );
+    for (const count of [1, 2, 3]) {
+      await s.advance(count === 1 ? FLUSH : WINDOW);
+      expect(said(s.frames(stream))).toEqual(numbers(1, count));
+    }
+    await s.expectOpen(stream);
+  });
+
+  it("L21 sends Tasks in every window in which 100 agents change", async () => {
+    const s = await stage();
+    const ids = (await crowd(s.f, 100)).map(({ agent }) => agent);
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, many(1, 30));
+    for (let i = 0; i < 3; i++) {
+      s.clear();
+      await change(s.f, ids, i % 2 === 0 ? "idle" : "live");
+      await s.advance(WINDOW);
+      expect(agents(s.frames(stream))).toHaveLength(90);
+      expect(said(tasks(s.frames(stream)))).toEqual(numbers(1 + 10 * i, 10));
+    }
+  });
+  it("L21 sends a Task in the next flush after 100 signs of life", async () => {
+    const s = await stage();
+    const ids = (await crowd(s.f, 100)).map(({ agent }) => agent);
+    const all = () =>
+      within(s.f, (object) => {
+        for (const id of ids) rebroadcast(object, id);
+      });
+    await all();
+    const stream = await s.open(s.f.token);
+    await all();
+    await s.advance(FLUSH);
+    expect(s.frames(stream)).toHaveLength(40);
+    await writeTasks(s.f, [issue(1)]);
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(40))).toEqual(["#1"]);
+  });
+  /** These change at each flush. */
+  const restless = async (s: Stage, ids: readonly AgentId[], flushes: number) => {
+    for (let i = 0; i < flushes; i++) {
+      await change(s.f, ids, i % 2 === 0 ? "paused" : "live");
+      await s.advance(FLUSH);
+    }
+  };
+  it.each([
+    ["40 further changes of three agents, and then 60 other agents", true, 43 + 47],
+    ["60 agents, and then all the further changes of three of them that find room", false, 60 + 30],
+  ])("L21 sends a Task in the next flush after %s", async (_name, furtherFirst, frames) => {
+    const s = await stage();
+    const ids = (await crowd(s.f, 63)).map(({ agent }) => agent);
+    const stream = await s.open(s.f.token);
+    if (furtherFirst) {
+      await restless(s, ids.slice(0, 3), 16);
+      expect(s.frames(stream)).toHaveLength(43);
+      await change(s.f, ids.slice(3), "idle");
+      await s.advance(FLUSH);
+    } else {
+      await change(s.f, ids.slice(0, 60), "idle");
+      await s.advance(FLUSH);
+      expect(s.frames(stream)).toHaveLength(60);
+      await restless(s, ids.slice(0, 3), 12);
+    }
+    expect(agents(s.frames(stream))).toHaveLength(frames);
+    await writeTasks(s.f, [issue(1)]);
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(frames))).toEqual(["#1"]);
+  });
+  it("L21 keeps the place of a Task that changes again and again, and sends it once with its latest text", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, many(1, 201));
+    // Its turn is in the third window.
+    for (let i = 1; i <= 8; i++) {
+      await s.advance(2500);
+      await writeTasks(s.f, [issue(120, { title: `version ${i}` })]);
+    }
+    expect(said(s.frames(stream))).toEqual(numbers(1, 100));
+    await s.advance(3 * WINDOW);
+    expect(said(s.frames(stream))).toEqual(numbers(1, 201));
+    expect(s.frames(stream)[119]?.task?.title).toBe("version 8");
+    await s.expectOpen(stream);
+  });
+
+  it("L22 asks the rule about each single Task too, between the agents", async () => {
+    const s = await stage();
+    const ids = (await crowd(s.f, 30)).map(({ agent }) => agent);
+    const stream = await s.open(s.f.token);
+    const { wrong, received } = await watched(s);
+    // Texts of different lengths, also in bytes for each character.
+    await writeTasks(
+      s.f,
+      many(1, 20, (number) => issue(number, { description: "é".repeat(number * 7) })),
+    );
+    await change(s.f, ids.slice(0, 20), "idle");
+    await s.advance(FLUSH);
+    await writeTasks(s.f, many(21, 20));
+    await change(s.f, ids, "live");
+    await s.advance(FLUSH);
+    expect(wrong).toEqual([]);
+    expect(received).toMatchObject({ first: 30, other: 10, tasks: 40 });
+    expect(s.frames(stream)).toHaveLength(80);
+  });
+  it("L22 stops at the first no to a Task, lets Events go on, and sends the rest after the next yes", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    let open = false;
+    const { wrong } = await watched(s, (yes, sent) => yes && (open || sent < 3));
+    await writeTasks(s.f, many(1, 6));
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual(numbers(1, 3));
+    await post(s.f, s.f.token, "goes on");
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(3))).toEqual(["goes on"]);
+    open = true;
+    await wake(s.f);
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(4))).toEqual(numbers(4, 3));
+    expect(wrong).toEqual([]);
+  });
+  it("L22 counts no refused Task, keeps its mark, and sends the Update before it only once", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    const { wrong } = await watched(s);
+    let refusing = true;
+    const refused = await s.refuse((_ws, { task }) => refusing && task?.number === 3);
+    await post(s.f, s.f.token, "before them");
+    await writeTasks(s.f, many(1, 4));
+    await s.advance(FLUSH);
+    expect(refused).toHaveLength(1);
+    expect(said(s.frames(stream))).toEqual(["before them", "#1", "#2"]);
+    expect((await cursor(s.f, stream)).after).toBe(await newest(s.f));
+    refusing = false;
+    await s.advance(5000);
+    expect(said(s.frames(stream))).toEqual(["before them", ...numbers(1, 4)]);
+    expect(wrong).toEqual([]);
+    await s.expectOpen(stream);
+  });
+  it("L22 begins no new window in the middle of a flush", async () => {
+    const s = await stage();
+    const ids = (await crowd(s.f, 290)).map(({ agent }) => agent);
+    const stream = await s.open(s.f.token);
+    const { wrong } = await watched(s);
+    await change(s.f, ids.slice(0, 90), "idle");
+    await s.advance(FLUSH);
+    expect(s.frames(stream)).toHaveLength(90);
+    await s.advance(WINDOW - 2 * FLUSH);
+    await change(s.f, ids.slice(90), "idle");
+    await writeTasks(s.f, many(1, 60));
+    // This flush begins 250 ms before the window ends, and its answer comes 250 ms after that.
+    s.hooks.around = async (ask) => {
+      const reply = await ask();
+      if (s.questions.length === 2) passes(2 * FLUSH);
+      return reply;
+    };
+    await s.advance(FLUSH - 1);
+    expect(s.questions).toHaveLength(1);
+    const { at, run } = s.timers.splice(0)[0] as (typeof s.timers)[number];
+    vi.setSystemTime(at);
+    await within(s.f, () => run());
+    expect(s.questions).toHaveLength(2);
+    expect(said(s.frames(stream).slice(90))).toEqual(numbers(1, 10));
+    expect(wrong).toEqual([]);
+    // The next flush begins a window, in which the agents go first.
+    s.hooks.sending = () => {};
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(100))).toEqual([...ids.slice(90, 180), ...numbers(11, 10)]);
+  });
+});
+
+describe("Tasks", () => {
+  /** Counts how often the pump reads a stored Task. */
+  const readings = async (s: Stage) => {
+    const read: number[] = [];
+    await within(s.f, ({ managedPump: { host } }) => {
+      const { task } = host;
+      host.task = (number) => {
+        read.push(number);
+        return task(number);
+      };
+    });
+    return read;
+  };
+
+  it("sends what is stored at the send, not what was broadcast", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    const stored = issue(1, { title: "stored" });
+    await writeTasks(s.f, [stored]);
+    await within(s.f, (object) => object.broadcast({ type: "task", task: { ...stored, title: "broadcast" } }));
+    await s.advance(FLUSH);
+    expect(s.frames(stream)).toEqual([{ type: "task", task: stored }]);
+  });
+  it("sends a Task once that was written several times before one flush, with its latest state", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    const last = issue(1, { title: "third" });
+    await writeTasks(s.f, [issue(1, { title: "first" }), issue(2), issue(1, { title: "second" }), last]);
+    await s.advance(5000);
+    expect(said(s.frames(stream))).toEqual(["#1", "#2"]);
+    expect(s.frames(stream)[0]?.task).toEqual(last);
+    // Nor in a later flush.
+    await wake(s.f);
+    await s.advance(FLUSH);
+    expect(s.frames(stream)).toHaveLength(2);
+    expect(s.questions).toHaveLength(1);
+  });
+  it("sends the latest state of a Task that changes during the question", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(1, { title: "asked about" })]);
+    const later = issue(1, { title: "changed meanwhile" });
+    s.hooks.around = async (ask, _question, object) => {
+      const reply = await ask();
+      if (s.questions.length === 1) object.tasks.write(later);
+      return reply;
+    };
+    await s.advance(5000);
+    expect(s.frames(stream)).toEqual([{ type: "task", task: later }]);
+    // A change after its frame is a new mark.
+    await writeTasks(s.f, [issue(1, { title: "and again" })]);
+    await s.advance(FLUSH);
+    expect(s.frames(stream).map(({ task }) => task?.title)).toEqual(["changed meanwhile", "and again"]);
+  });
+  it("sends nothing of a Task that is deleted during the question, and does not look for it again", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, many(1, 2));
+    const read = await readings(s);
+    s.hooks.around = async (ask, _question, object) => {
+      const reply = await ask();
+      if (s.questions.length === 1) object.tasks.remove(1, "webhook");
+      return reply;
+    };
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual(["#2"]);
+    read.length = 0;
+    await post(s.f, s.f.token, "next");
+    await s.advance(60_000);
+    expect(said(s.frames(stream))).toEqual(["#2", "next"]);
+    expect(read).toEqual([]);
+    expect((await cursor(s.f, stream)).refused).toBeUndefined();
+  });
+  it("lets a Task that is written during a question about something else wait for its own", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await change(s.f, [s.f.targetId], "idle");
+    s.hooks.around = async (ask, _question, object) => {
+      const reply = await ask();
+      if (s.questions.length === 1) object.tasks.write(issue(1));
+      return reply;
+    };
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual([s.f.targetId]);
+    await s.advance(FLUSH);
+    expect(s.questions.map(({ recipients }) => recipients[0]?.tasks)).toEqual([false, true]);
+    expect(said(s.frames(stream))).toEqual([s.f.targetId, "#1"]);
+  });
+  it("reads each Task once for all the sockets of one step", async () => {
+    const s = await stage();
+    const one = await s.open(s.f.token);
+    await s.copies(one, 9);
+    const read = await readings(s);
+    await writeTasks(s.f, many(1, 3));
+    await s.advance(FLUSH);
+    expect(s.frames()).toHaveLength(30);
+    // The first one before the question, for its length, and each after the answer.
+    expect(read).toEqual([1, 1, 2, 3]);
+  });
+  it("keeps no mark while nobody is connected", async () => {
+    const s = await stage();
+    await writeTasks(s.f, [issue(1)]);
+    expect(s.timers).toEqual([]);
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(2)]);
+    await s.advance(5000);
+    expect(said(s.frames(stream))).toEqual(["#2"]);
+  });
+
+  it.each([
+    ["a Task itself", true],
+    ["the number of a Task on an Update", false],
+  ])("L17 asks once for tasks when that was refused for %s, and never for the other use", async (_name, markFirst) => {
+    const s = await stage();
+    const plain = await agent(s.f, "plain", NO_TASKS);
+    const stream = await s.open(plain.token);
+    const numbered = async (text: string) => {
+      await store(s.f, [[text, { ...alice(s.f), task: 7 }]]);
+      await wake(s.f);
+    };
+    if (markFirst) await writeTasks(s.f, [issue(7)]);
+    else await numbered("first");
+    await s.advance(FLUSH);
+    expect(s.questions.map(({ recipients }) => recipients[0]?.tasks)).toEqual([true]);
+    expect((await cursor(s.f, stream)).refused).toEqual(["tasks"]);
+    // No mark is kept from now on, so nothing is due.
+    await writeTasks(s.f, [issue(7), issue(8)]);
+    expect(s.timers).toEqual([]);
+    // Events and agents go on, without the number.
+    s.clear();
+    await numbered("second");
+    await change(s.f, [s.f.targetId], "idle");
+    await s.advance(5000);
+    expect(s.questions.map(({ recipients }) => recipients[0]?.tasks)).toEqual([false]);
+    expect(said(s.frames(stream))).toEqual(["second", s.f.targetId]);
+    expect(JSON.stringify(s.frames(stream))).not.toContain("task");
+    // The refusal is on the attachment.
+    await evictDurableObject(s.f.channel);
+    await s.rebuilt();
+    await writeTasks(s.f, [issue(9)]);
+    expect(s.timers).toEqual([]);
+    // A new connection is asked about again.
+    const again = await s.open(plain.token);
+    await writeTasks(s.f, [issue(10)]);
+    await s.advance(FLUSH);
+    expect(s.questions.at(-1)?.recipients.map(({ tasks }) => tasks)).toEqual([true]);
+    expect((await cursor(s.f, again)).refused).toEqual(["tasks"]);
+    expect(tasks(s.frames())).toEqual([]);
+  });
+  it("lets a refusal of tasks hold back neither an Event nor an agent of the same flush", async () => {
+    const s = await stage();
+    const plain = await agent(s.f, "plain", NO_TASKS);
+    const refused = await s.open(plain.token);
+    const reader = await s.open(s.f.token);
+    await store(s.f, [["numbered", { ...alice(s.f), task: 7 }]]);
+    await writeTasks(s.f, [issue(7)]);
+    await change(s.f, [s.f.targetId], "idle");
+    await s.advance(5000);
+    expect(s.questions).toHaveLength(1);
+    expect(said(s.frames(reader))).toEqual(["numbered", s.f.targetId, "#7"]);
+    expect(s.frames(reader)[0]?.event?.task).toBe(7);
+    expect(said(s.frames(refused))).toEqual(["numbered", s.f.targetId]);
+    expect(s.frames(refused)[0]?.event).not.toHaveProperty("task");
+  });
+  it("sends Tasks to a reader who may see neither Events nor agents", async () => {
+    const s = await stage();
+    const narrow = await agent(s.f, "narrow", ["workspace.read", "task.read", "channel.subscribe"]);
+    const stream = await s.open(narrow.token);
+    await post(s.f, s.f.token, "not for it");
+    await change(s.f, [s.f.targetId], "idle");
+    await writeTasks(s.f, [issue(1)]);
+    await s.advance(5000);
+    expect(said(s.frames(stream))).toEqual(["#1"]);
+    expect((await cursor(s.f, stream)).refused).toEqual(["events", "agents"]);
+  });
+  it.each([
+    ["without a number", undefined],
+    ["with a number", 1],
+  ])("keeps a Task that has no room yet when an Update %s is asked about meanwhile", async (_name, task) => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [sized(1, 100 * 1024), issue(2)]);
+    await s.advance(FLUSH);
+    await store(s.f, [["meanwhile", { ...alice(s.f), ...(task ? { task } : {}) }]]);
+    await wake(s.f);
+    await s.advance(FLUSH);
+    // The Task itself is not a reason to ask, because it could not go out.
+    expect(s.questions.map(({ recipients }) => recipients[0]?.tasks)).toEqual([true, task !== undefined]);
+    expect(s.frames(stream)[1]?.event?.task).toBe(task);
+    expect((await cursor(s.f, stream)).refused).toBeUndefined();
+    await s.advance(WINDOW - FLUSH);
+    expect(said(s.frames(stream))).toEqual(["#1", "meanwhile", "#2"]);
+  });
+
+  it.each([
+    [1900, ["#1"]],
+    [2100, []],
+  ])(
+    "L7 holds a Task back once the answer is 2 s old, counted from before the question: after %i ms",
+    async (age, sent) => {
+      const s = await stage();
+      const stream = await s.open(s.f.token);
+      await writeTasks(s.f, [issue(1)]);
+      s.hooks.around = async (ask) => {
+        passes(1500);
+        const reply = await ask();
+        if (s.questions.length === 1) passes(age - 1500);
+        return reply;
+      };
+      await s.advance(FLUSH);
+      expect(said(s.frames(stream))).toEqual(sent);
+      // The mark stays, and the next answer is in time.
+      s.hooks.around = (ask) => ask();
+      await s.advance(5000);
+      expect(said(s.frames(stream))).toEqual(["#1"]);
+      await s.expectOpen(stream);
+    },
+  );
+  it("ends with the recipient's own deadline, although the answer is younger than 2 s", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(1)]);
+    s.hooks.around = async (ask) => {
+      const reply = await ask();
+      const [recipient] = reply.ok ? reply.value.recipients : [];
+      if (recipient) recipient.deadline = Date.now();
+      return reply;
+    };
+    await s.advance(FLUSH);
+    expect(s.questions).toHaveLength(1);
+    expect(s.frames(stream)).toEqual([]);
+    await s.expectOpen(stream);
+  });
+  it("L8 stops between two Tasks when the policy changes there", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, many(1, 2));
+    await within(s.f, (object, state) => {
+      const { host } = object.managedPump;
+      const { send } = host;
+      host.send = (...args) => {
+        const sent = send(...args);
+        raiseFloor(s.f, state);
+        return sent;
+      };
+    });
+    await s.advance(5000);
+    expect(said(s.frames(stream))).toEqual(["#1"]);
+  });
+  it("L8 sends no Task from an old answer once the lease is newer, and none that the new policy denies", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(1)]);
+    s.hooks.around = async (ask) => {
+      const reply = await ask();
+      if (!reply.ok) return reply;
+      const policyRevision = reply.policyRevision + 1;
+      if (s.questions.length === 1) {
+        setLease(stream.server, { policyRevision });
+        return reply;
+      }
+      const recipients = reply.value.recipients.map((answer) => answer && { ...answer, tasks: false });
+      return { ...reply, policyRevision, value: { ...reply.value, recipients } };
+    };
+    await s.advance(FLUSH);
+    expect(s.frames(stream)).toEqual([]);
+    expect((await cursor(s.f, stream)).refused).toBeUndefined();
+    await s.advance(60_000);
+    expect(s.questions).toHaveLength(2);
+    expect(s.frames(stream)).toEqual([]);
+    expect((await cursor(s.f, stream)).refused).toEqual(["tasks"]);
+    await s.expectOpen(stream);
+  });
+  it("L11b sends no Task to an agent whose own run ends during the question, and serves a Person", async () => {
+    const s = await stage();
+    const reader = await agent(s.f, "reader");
+    const own = await s.open(reader.token);
+    const person = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(1)]);
+    s.hooks.around = async (ask, _question, _object, state) => {
+      const reply = await ask();
+      endHere(state, reader.agent);
+      return reply;
+    };
+    await s.advance(5000);
+    expect(said(s.frames(person))).toEqual(["#1"]);
+    expect(s.frames(own)).toEqual([]);
+    await s.expectOpen(own);
+  });
+  it("L12 keeps the marks when the Organization does not answer", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, many(1, 2));
+    s.hooks.around = () => Promise.reject(new Error("no answer"));
+    await s.advance(FLUSH);
+    expect(s.questions).toHaveLength(1);
+    s.hooks.around = (ask) => ask();
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual(["#1", "#2"]);
+  });
+  it("forgets the marks when the link ends", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [issue(1)]);
+    expect(await within(s.f, (object) => object.prepareBinding(s.f.workspaceId, "unlink", 1, true))).toBe(true);
+    expect(s.timers).toEqual([]);
+    await s.advance(5000);
+    expect(s.questions).toEqual([]);
+    expect(s.frames(stream)).toEqual([]);
+  });
+
+  it("shows every change that a Person, the end of an agent or GitHub makes to a Task", async () => {
+    const s = await stage();
+    const github = new FakeGitHub();
+    const { number } = github.open({ title: "Mirrored", body: "- [ ] One\n- [ ] Two" });
+    const other = github.open({ title: "Another" }).number;
+    await within(s.f, (object) => void Object.assign(object, { gitHub: () => github }));
+    await synced(s.f);
+    const reader = await member(s.f, "bob");
+    const stream = await s.open(reader.token);
+    /** What a read gives now, which is also what the last frame said, however many steps the change took. */
+    const shown = async () => {
+      await s.advance(WINDOW);
+      const last = tasks(s.frames(stream)).findLast(({ task }) => task?.number === number);
+      const read = await call(s.f, reader.token, `/api/tasks/${number}`);
+      expect(read.status).toBe(200);
+      const { task } = await read.json<{ task: Task }>();
+      expect(last?.task).toEqual(task);
+      s.clear();
+      return task;
+    };
+    const webhook = async () => expect((await s.f.channel.gitHubWebhook(s.f.repo, { issues: [number] })).ok).toBe(true);
+    const act = async (path: string, body: unknown = {}) => {
+      const response = await call(s.f, s.f.token, `/api/tasks/${number}/${path}`, body);
+      expect(response.status, path).toBe(200);
+    };
+    await webhook();
+    expect(await shown()).toMatchObject({ title: "Mirrored", status: "open" });
+    await act("claim");
+    const labels = ["status:claimed"];
+    expect(await shown()).toMatchObject({ claim: { holder: { kind: "person", person: "alice" } }, labels });
+    await act("steps/0/complete");
+    expect(await shown()).toMatchObject({ stepsDone: 1, description: "- [x] One\n- [ ] Two" });
+    await act("release");
+    expect(await shown()).toMatchObject({ status: "open", labels: [] });
+    await act("claim", { for: s.f.targetId });
+    expect(await shown()).toMatchObject({ claim: { holder: { kind: "agent", agentId: s.f.targetId }, stale: false } });
+    await within(s.f, (object) => object.staleClaims.presenceChanged(s.f.targetId, "gone"));
+    expect(await shown()).toMatchObject({ claim: { stale: true } });
+    await act("takeover", { to: { kind: "person", person: "alice" } });
+    expect(await shown()).toMatchObject({ claim: { holder: { kind: "person", person: "alice" }, stale: false } });
+    github.addBlocker(number, other);
+    await webhook();
+    expect(await shown()).toMatchObject({ blockedBy: [other], claim: { blockedBy: [other] } });
+    await act("branch", { branch: `task/${number}-work` });
+    expect(await shown()).toMatchObject({ branch: `task/${number}-work` });
+    // A missed webhook: the reconcile finds it.
+    github.edit(number, { title: "Renamed" });
+    await within(s.f, (object) => object.tasks.alarm());
+    expect(await shown()).toMatchObject({ title: "Renamed" });
+    github.close(number);
+    await webhook();
+    expect(await shown()).toMatchObject({ status: "done" });
   });
 });
 
@@ -1364,6 +2007,49 @@ describe("L23 what can never be sent", () => {
     await wake(s.f);
     await s.advance(FLUSH);
     expect(s.frames(stream)).toMatchObject([{ agent: { id: old.agent, executionId: old.executionId } }]);
+  });
+  it("asks nothing about a Task that waits for the next window and is deleted meanwhile", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    await writeTasks(s.f, [sized(1, 100 * 1024), issue(2)]);
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream))).toEqual(["#1"]);
+    // Deleted without its Event, so that nothing but the end of the window causes a flush.
+    await within(s.f, (_object, state) => void state.storage.sql.exec("DELETE FROM tasks WHERE number=2"));
+    await s.advance(60_000);
+    expect(s.questions).toHaveLength(1);
+    expect(s.frames(stream)).toHaveLength(1);
+    expect(s.timers).toEqual([]);
+    // Its mark is gone: a later flush does not look for it.
+    const read = vi.fn();
+    await within(s.f, ({ managedPump: { host } }) => {
+      host.task = (number) => read(number) ?? null;
+    });
+    await post(s.f, s.f.token, "next");
+    await s.advance(FLUSH);
+    expect(said(s.frames(stream).slice(1))).toEqual(["next"]);
+    expect(read).not.toHaveBeenCalled();
+    await s.expectOpen(stream);
+  });
+  it("asks nothing about Tasks for a socket that was refused everything", async () => {
+    const s = await stage();
+    const stream = await s.open(s.f.token);
+    s.hooks.around = async (ask) => {
+      const reply = await ask();
+      if (reply.ok) reply.value.recipients = [null];
+      return reply;
+    };
+    await writeTasks(s.f, many(1, 2));
+    await s.advance(60_000);
+    expect(s.questions).toHaveLength(1);
+    expect((await cursor(s.f, stream)).refused).toEqual(["events", "agents", "tasks"]);
+    await writeTasks(s.f, [issue(3)]);
+    expect(s.timers).toEqual([]);
+    // No mark is left for a later flush either.
+    await wake(s.f);
+    await s.advance(FLUSH);
+    expect(s.questions).toHaveLength(1);
+    expect(s.frames(stream)).toEqual([]);
   });
 });
 

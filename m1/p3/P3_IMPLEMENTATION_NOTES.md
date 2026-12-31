@@ -3333,7 +3333,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 
 ### The live step
 
-Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Since build 2a, Events, agents and `reload` are sent live on a linked Channel; Tasks follow in build 2b. The Dashboard cannot connect before build 3.
+Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Since build 2a, Events, agents and `reload` are sent live on a linked Channel, and since build 2b Tasks too. The Dashboard cannot connect before build 3.
 
 #### Build 1: the Organization's answer for a flush
 
@@ -3484,3 +3484,54 @@ A mere sign of life of an agent goes at most every 15 s. A broadcast that change
 - **A stream that starts far behind can trigger the large history search.** A member who opens sockets with different low `?after=` values starts one search for each distinct cursor, at most eight in a flush. Each socket then catches up or gets a `reload`, so repeating it needs new connections, and sockets that are nearly caught up are served first. It is the same class as finding L1 of step 3A, and is part of STATUS, open decision 2.
 
 The reviewer did not check real hibernation, backpressure or clock differences in production. Real 5 s leases beside the pump run only in the admission tests, because the shared stage gives its sockets a longer lease.
+
+#### Build 2b: Tasks live
+
+A linked Channel now also sends `task` frames: when a Task changes, everybody connected who may read Tasks gets the whole Task. Only `managed-pump.ts` and one line of its host in `channel.ts` changed. `managed-stream-budget.ts` did not. Unlinked Channels never touch this code.
+
+**From a change to a frame**
+1. **A mark.** Every change of a Task goes through `Tasks.write`, which broadcasts it. The pump keeps only the Task's number, for each open socket that was not refused `tasks`. A number that waits already keeps its place, so a Task that changes all the time neither loses its turn nor gets a second one.
+2. **The question.** The pump asks for `tasks` for a socket only if the first Task that waits there has room now. It reads that Task to learn its length.
+3. **The frame.** After the answer the Task is read again, so a change during the question is in it. All sockets of one answer share that reading: from the answer to the last send nothing else can run.
+
+**Who gets it.** Only a recipient whose own answer in that same call grants `tasks`: `channel.subscribe` and `task.read`. Every send goes through `#sendManaged` with that recipient's deadline and the 2 s from before the question.
+
+**The value is the one of `GET /api/tasks/:n`,** the claimer's GitHub login included (OD-26). Both come from `Tasks.read`. The route first waits for the Channel's first sync with GitHub, which the frame does not: before that sync has finished, a frame can arrive while the read still waits or answers 502 or 503.
+
+**One answer, two uses.** The Task number on an Update (OD-20) and the Task frames need the same right, so one question covers both, and one refusal is remembered for both. It holds back neither Events nor agents. A socket that was not asked about Tasks keeps its marks.
+
+**Order in one flush:** Events, first changes of agents, Tasks, further changes, signs of life. A Task without room is the first of the next window, and the ones behind it wait with it. The first Task of a window goes at any size (OD-29).
+
+**A deleted Task** gives no frame. Its mark is dropped as soon as a reading finds nothing, before the question or after it.
+
+**Changes that give no `task` frame** (every place that writes a Task was looked up)
+- **A deletion:** the card stays on an open page until its Tasks are read again. The plan says so, and unlinked Channels do the same.
+- **The clean-up at the start of a Channel** (`tasks.ts`, constructor) clears the Stale flag of Tasks that older code closed. It writes with SQL and broadcasts nothing. It finds something at most once.
+- **The end of a run in the ordinary way** does not make its Claims Stale at all yet (OD-30, the slice after this step).
+- **The status comment on GitHub** is not part of a Task.
+
+**Measured** on this Mac (M3), Channel and Organization in one process (`2b-measure-pump.log`, made with `2b-measure-pump.test.ts`). A local time proves nothing about production.
+
+| One flush | Time | For each socket |
+|---|---|---|
+| 200 changed Tasks of 3 KB, 1, 50 or 250 sockets | 3, 21 or 98 ms | 32 frames, 96 KB |
+| 50 changed Tasks of 400 bytes, 50 or 250 sockets | 22 or 118 ms | 50 frames, 20 KB |
+| One Task of 300 KB, 1, 50 or 250 sockets | 2, 25 or 51 ms | 1 frame, 300 KB |
+| One Event for 50 sockets, no Task waiting | 3 ms | |
+| The same while all wait for the same Task of 392 KB | 4 ms | |
+| The same while each waits for another such Task | 60 to 73 ms | |
+
+**What Tasks add to the load that one person can cause**
+- **One change can cause a large frame for everybody.** An Issue of 65,528 characters that is full of the shortest Steps makes a frame of 392,302 bytes, because the Steps repeat the text. Each socket gets at most one such frame in 10 s, beside the 512 KB of both shares. For 250 sockets that is about 98 MB in one flush, queued in the Channel. No one Event comes near this.
+- **Whoever can write Issues in the repo can cause it,** also without being in the Workspace, because webhooks and the reconcile write Tasks.
+- **Many very large Tasks delay the small ones behind them,** by 10 s each, as OD-29 accepts for a mass change. Somebody can bring this about on purpose.
+- **Each flush reads the first waiting Task again,** once for all sockets that wait for the same one.
+
+**Tests.** `managed-stream-live.test.ts` has 39 new cases (120 in all): L5b, L16c, L20, L21, the Task cases of L7, L8, L11b, L12, L17, L22 and L23, and one that makes real Claims, Steps, a Takeover, webhooks and a reconcile, and compares each last frame with the read. P1 in `managed-stream-parity.test.ts` compares every Task with `GET /api/tasks/:n` for five readers. The shared stage has helpers for Tasks. No existing expectation changed.
+
+**Mutations** (`mutants.log`, heading "Build 2b", logs `2b-mutant-*.log`): 63 were run, each alone in a scratch copy, beside controls that passed. All are caught by an assertion of the test that is named for them. 17 are breaks of the plan's 7, 71, 73 to 77, 87, 91, 94, 97, 99 and 103; for 73 to 76, 87, 91, 94 and 97 this is the part with L20 and L21 that build 2a left open. 33 are for protections without a mutation in the plan. 13 repeat mutations of build 2a on the code of agents that was split into smaller methods here.
+
+**For later builds**
+- **3:** a page must read the Tasks after every connection, also because a deletion gives no frame and an eviction loses the marks.
+- **The slice for OD-30:** the write that makes a Claim Stale will be live without a change to the pump.
+- **The slice that applies OD-18 to Tasks:** `task` in the pump's host is one value for all recipients. A login that only some may see needs a value for each recipient, and the reading that sockets share must then stop before the login.

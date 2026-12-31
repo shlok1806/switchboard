@@ -1,8 +1,8 @@
 // A live stream and a read give the same reader the same (B4a-4a part 3): every value is compared with
-// what `GET /api/events` and `GET /api/agents` answer that reader at that moment.
+// what `GET /api/events`, `GET /api/agents` and `GET /api/tasks/:n` answer that reader at that moment.
 import { reset } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentId } from "../../shared/src/index";
+import type { AgentId, Task } from "../../shared/src/index";
 import { closeClients } from "./managed-stream-cases";
 import {
   agent,
@@ -12,6 +12,7 @@ import {
   type Frame,
   first,
   indexes,
+  issue,
   type Kind,
   member,
   NO_TASKS,
@@ -24,9 +25,11 @@ import {
   said,
   stage,
   store,
+  synced,
   wake,
   within,
   without,
+  writeTasks,
 } from "./managed-stream-stage";
 
 beforeEach(reset);
@@ -39,6 +42,7 @@ afterEach(() => {
 const FLUSH = 250;
 const events = (frames: readonly Frame[]) => frames.flatMap(({ type, event }) => (type === "event" ? [event] : []));
 const agents = (frames: readonly Frame[]) => frames.flatMap(({ type, agent }) => (type === "agent" ? [agent] : []));
+const taskFrames = (frames: readonly Frame[]) => frames.flatMap(({ type, task }) => (type === "task" ? [task] : []));
 async function json<T>(s: Stage, token: string, path: string): Promise<T> {
   const response = await read(s.f, token, path);
   expect(response.status, path).toBe(200);
@@ -48,6 +52,7 @@ const history = async (s: Stage, token: string) =>
   (await json<{ events: { id: string }[] }>(s, token, "/api/events?source=stored&tail=100")).events;
 const roster = async (s: Stage, token: string) =>
   (await json<{ agents: { id: string }[] }>(s, token, "/api/agents")).agents;
+const task = (s: Stage, token: string, number: number) => read(s.f, token, `/api/tasks/${number}`);
 
 /** Everything that a linked Channel may hold: what some reader sees, and beside it what nobody does. */
 async function everything(s: Stage) {
@@ -86,6 +91,41 @@ async function everything(s: Stage) {
   return { running, over, hidden: hidden.map(([name]) => `${name}-0`) };
 }
 
+/** Tasks as a Claim, a sync and a pull request leave them. */
+const everyTask = (holder: AgentId): Task[] => [
+  issue(1, {
+    description: "- [x] Écrire\n- [ ] Test",
+    steps: [
+      { index: 0, text: "Écrire", done: true },
+      { index: 1, text: "Test", done: false },
+    ],
+    stepsDone: 1,
+    labels: ["status:claimed"],
+    status: "claimed",
+    claim: {
+      task: 1,
+      holder: { kind: "person", person: "alice" },
+      claimedAt: "2026-12-30T10:00:00.000Z",
+      stale: false,
+    },
+  }),
+  issue(2, {
+    parent: 1,
+    blockedBy: [3],
+    branch: "task/2-work",
+    pr: 12,
+    status: "review",
+    claim: {
+      task: 2,
+      holder: { kind: "agent", agentId: holder },
+      claimedAt: "2026-12-30T11:00:00.000Z",
+      stale: true,
+      blockedBy: [3],
+    },
+  }),
+  issue(3, { subtasks: [1, 2], subtasksDone: 1, status: "done" }),
+];
+
 describe.each([
   ["built", []],
   ["still to be built", ["events_said" as const]],
@@ -107,6 +147,9 @@ describe.each([
     const streams: Stream[] = [];
     for (const [, token] of readers) streams.push(await s.open(token, "?after=0"));
     await change(s.f, [running, over, plain.agent], "idle");
+    await synced(s.f);
+    await writeTasks(s.f, [...everyTask(running), issue(4)]);
+    await within(s.f, (object) => object.tasks.remove(4, "webhook"));
     await s.advance(5000);
     for (const [index, [name, token, tasks]] of readers.entries()) {
       const stream = streams[index] as Stream;
@@ -120,6 +163,16 @@ describe.each([
       expect(shown.map((agent) => agent?.id)).toEqual([running, plain.agent]);
       const list = await roster(s, token);
       expect(shown, name).toEqual(shown.map((agent) => list.find(({ id }) => id === agent?.id)));
+      const got: unknown[] = [];
+      for (const number of [1, 2, 3, 4]) {
+        const response = await task(s, token, number);
+        if (response.status === 200) got.push((await response.json<{ task: Task }>()).task);
+        else expect(response.status, `${name} #${number}`).toBe(404);
+      }
+      expect(got).toHaveLength(tasks ? 3 : 0);
+      expect(taskFrames(s.frames(stream)), name).toEqual(got);
+      // The login of a Person who holds a Claim is in it, for whoever may read the Task (OD-26).
+      if (tasks) expect(taskFrames(s.frames(stream))[0]?.claim?.holder).toEqual({ kind: "person", person: "alice" });
       await s.expectOpen(stream);
     }
   });
