@@ -1,9 +1,11 @@
 import type { AccountUsage, Agent, AgentId, ChannelEvent, ChannelSnapshot, StreamMessage, Task, TaskNumber, Verdict } from "@shared/index";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
-import type { ChannelSource, ConnectionState } from "./source";
+import { labelAgents, labelEvents, type Names, Refresh, type RefreshHost, readerOf, Strangers, unnamed } from "./linked";
+import type { ChannelSource, ConnectionState, Resync } from "./source";
 
 export interface ChannelState {
-  status: "loading" | "ready" | "error";
+  /** `gone`: this Person's access to a linked Channel ended, and the page holds nothing of it. */
+  status: "loading" | "ready" | "error" | "gone";
   error?: string;
   connection: ConnectionState;
   snapshot?: Omit<ChannelSnapshot, "events" | "verdicts" | "agents" | "tasks" | "accounts">;
@@ -27,36 +29,61 @@ export interface ChannelState {
    * read pages of their own read them again, and the log starts at the newest.
    */
   loads: number;
+  /** Only on a linked Channel: what the reader may call each Person. */
+  names?: Names;
+  /** Only on a linked Channel: the reader's own login, or null while it is not loaded. */
+  myLogin?: string | null;
+  /**
+   * How often a linked Channel's page began to read its history again, without a new snapshot:
+   * views that hold rows of their own read them again too. It never changes on another Channel.
+   */
+  refreshed: number;
 }
 
 type Listener = () => void;
+type LiveMessage = Exclude<StreamMessage, { type: "reload" }>;
 
 /** One run of the store: following the stream until it is stopped. */
 interface Run {
   stopped: boolean;
+  /** Which load is the latest: an earlier one that answers late is not taken in. */
+  load: number;
   /** Stops following the stream, while it is followed. */
   unsubscribe?: () => void;
   retry?: ReturnType<typeof setTimeout>;
+  /** Only on a linked Channel: what keeps the loaded page current. */
+  refresh?: Refresh;
+  /** Only on a linked Channel: stops watching whether access is gone. */
+  unwatch?: () => void;
 }
+
+const nothing = (): ChannelState => ({
+  status: "loading",
+  connection: "connecting",
+  agents: [],
+  historicalAgents: [],
+  accounts: [],
+  tasks: [],
+  events: [],
+  verdictsByEvent: new Map(),
+  fresh: new Set(),
+  loadingOlder: false,
+  loads: 0,
+  refreshed: 0,
+});
 
 /** Holds Channel state and applies stream messages. Views read it through hooks. */
 export class ChannelStore {
   private allAgents: Agent[] = [];
-  private state: ChannelState = {
-    status: "loading",
-    connection: "connecting",
-    agents: [],
-    historicalAgents: [],
-    accounts: [],
-    tasks: [],
-    events: [],
-    verdictsByEvent: new Map(),
-    fresh: new Set(),
-    loadingOlder: false,
-    loads: 0,
-  };
+  private state = nothing();
   private listeners = new Set<Listener>();
   private messageListeners = new Set<(m: StreamMessage) => void>();
+  private run?: Run;
+  /** How many pages of history are loaded, and the read of an older one. */
+  private pages = 1;
+  private olderPage?: Promise<void>;
+  /** The Persons without a name whom the names were read for already. */
+  private strangers = new Strangers();
 
   constructor(readonly source: ChannelSource) {}
 
@@ -74,6 +101,9 @@ export class ChannelStore {
    * board settles without waiting for the stream to echo it.
    */
   applyTask(task: Task) {
+    // The answer came after this Person's access ended.
+    if (this.state.status === "gone") return;
+    this.run?.refresh?.tasks.live(String(task.number));
     const tasks = upsert(this.state.tasks, task, (t) => t.number === task.number);
     this.set({ tasks, agents: visibleAgents(this.allAgents, tasks) });
   }
@@ -92,13 +122,50 @@ export class ChannelStore {
   }
 
   start(): () => void {
-    const run: Run = { stopped: false };
-    this.load(run, false);
+    const run: Run = { stopped: false, load: 0 };
+    this.run = run;
+    this.watch(run);
+    void this.load(run, false);
     return () => {
       run.stopped = true;
-      clearTimeout(run.retry);
-      run.unsubscribe?.();
+      this.unfollow(run);
+      run.unwatch?.();
     };
+  }
+
+  /** From here on, also while there is no stream, hears when access to a linked Channel is gone. */
+  private watch(run: Run) {
+    run.unwatch?.();
+    run.unwatch = this.source.watchAccess?.(() => this.gone(run));
+  }
+
+  /** Stops the stream, the next try of a load and the refresh. */
+  private unfollow(run: Run) {
+    clearTimeout(run.retry);
+    run.refresh?.end();
+    run.refresh = undefined;
+    run.unsubscribe?.();
+    run.unsubscribe = undefined;
+  }
+
+  /** Access is gone: forgets everything of the Channel, and takes in nothing that is still on its way. */
+  private gone(run: Run) {
+    if (run.stopped) return;
+    run.load += 1;
+    this.unfollow(run);
+    this.allAgents = [];
+    this.strangers = new Strangers();
+    const { loads, refreshed } = this.state;
+    this.state = { ...nothing(), status: "gone", loads: loads + 1, refreshed };
+    this.set({});
+  }
+
+  /** After access was gone: loads the Channel again. The page goes on saying so until that succeeds. */
+  async tryAgain(): Promise<void> {
+    const { run } = this;
+    if (!run || run.stopped || this.state.status !== "gone") return;
+    this.watch(run);
+    await this.load(run, false);
   }
 
   /**
@@ -106,21 +173,28 @@ export class ChannelStore {
    * what is drawn until the new snapshot replaces it in one change, so nothing flashes,
    * and a failed reload is tried again rather than ending on the error page.
    */
-  private load(run: Run, again: boolean, attempt = 0) {
-    this.source
+  private load(run: Run, again: boolean, attempt = 0): Promise<void> {
+    run.load += 1;
+    const turn = run.load;
+    const began = Date.now();
+    return this.source
       .snapshot()
       .then((snap) => {
-        if (run.stopped) return;
-        const { events, verdicts, agents, tasks, accounts = [], olderBefore, ...rest } = snap;
-        this.allAgents = agents;
+        if (run.stopped || turn !== run.load) return;
+        const { events, verdicts, agents, tasks, accounts = [], olderBefore, names: read, ...rest } = snap;
+        const { resync } = this.source;
+        // Refused, nobody has a name. Without an answer, the names of before still hold.
+        const names = resync && (read?.ok ? read.value : read?.refused ? resync.nameless : (this.state.names ?? resync.nameless));
+        this.allAgents = labelAgents(agents, names);
+        this.pages = 1;
         const byEvent = new Map<string, Verdict[]>();
         for (const v of verdicts) byEvent.set(v.event, [...(byEvent.get(v.event) ?? []), v]);
         this.set({
           status: "ready",
-          snapshot: rest,
-          events,
-          agents: visibleAgents(agents, tasks),
-          historicalAgents: agents,
+          snapshot: names ? { ...rest, persons: [readerOf(names)] } : rest,
+          events: labelEvents(events, names),
+          agents: visibleAgents(this.allAgents, tasks),
+          historicalAgents: this.allAgents,
           accounts,
           tasks,
           verdictsByEvent: byEvent,
@@ -129,20 +203,29 @@ export class ChannelStore {
           // A reload brings Events in at once: none of them arrived live.
           fresh: again ? new Set() : this.state.fresh,
           loads: this.state.loads + 1,
+          ...(names ? { names, myLogin: names.myLogin } : {}),
         });
+        const refresh = resync && new Refresh(this.refreshHost(run, resync), began, this.strangers);
+        run.refresh = refresh;
+        if (read?.ok) this.noteUnnamed();
+        else refresh?.namesSoon();
         run.unsubscribe = this.source.subscribe(
           snap.cursor,
-          (m) => (m.type === "reload" ? this.reload(run) : this.apply(m)),
-          (connection) => this.set({ connection }),
+          (m) => (m.type === "reload" ? this.reload(run) : this.apply(refresh ? this.arrived(m, refresh) : m)),
+          (connection) => {
+            this.set({ connection });
+            refresh?.connected(connection);
+          },
         );
       })
       .catch((e: unknown) => {
-        if (run.stopped) return;
+        // Trying again after access was gone changed nothing, and the page says so already.
+        if (run.stopped || turn !== run.load || this.state.status === "gone") return;
         if (!again) {
           this.set({ status: "error", error: e instanceof Error ? e.message : String(e) });
           return;
         }
-        run.retry = setTimeout(() => this.load(run, true, attempt + 1), Math.min(10_000, 1000 * 2 ** attempt));
+        run.retry = setTimeout(() => void this.load(run, true, attempt + 1), Math.min(10_000, 1000 * 2 ** attempt));
       });
   }
 
@@ -151,18 +234,22 @@ export class ChannelStore {
    * which reads no more, and follow the stream from there.
    */
   private reload(run: Run) {
-    run.unsubscribe?.();
-    run.unsubscribe = undefined;
+    this.unfollow(run);
     this.set({ connection: "reconnecting" });
-    this.load(run, true);
+    void this.load(run, true);
   }
 
   /** Loads the page of Events before the oldest one loaded, if the Channel has older ones. */
   async loadOlder(): Promise<void> {
     const before = this.state.olderBefore;
-    const loads = this.state.loads;
     if (before === undefined || this.state.loadingOlder) return;
     this.set({ loadingOlder: true });
+    this.olderPage = this.readOlder(before);
+    await this.olderPage;
+  }
+
+  private async readOlder(before: number): Promise<void> {
+    const loads = this.state.loads;
     try {
       const page = await this.source.olderEvents(before);
       const s = this.state;
@@ -174,8 +261,9 @@ export class ChannelStore {
       for (const v of page.verdicts) older.set(v.event, [...(older.get(v.event) ?? []), v]);
       const byEvent = new Map(s.verdictsByEvent);
       for (const [event, vs] of older) byEvent.set(event, [...vs, ...(byEvent.get(event) ?? [])]);
+      this.pages += 1;
       this.set({
-        events: [...page.events.filter((e) => !known.has(e.id)), ...s.events],
+        events: [...labelEvents(page.events, s.names).filter((e) => !known.has(e.id)), ...s.events],
         verdictsByEvent: byEvent,
         olderBefore: page.olderBefore,
         loadingOlder: false,
@@ -186,7 +274,83 @@ export class ChannelStore {
     }
   }
 
-  private apply(m: Exclude<StreamMessage, { type: "reload" }>) {
+  /** The Persons on the page whom the names just read leave out need no other read of the names. */
+  private noteUnnamed() {
+    const { names, events } = this.state;
+    if (names) for (const id of unnamed(events, this.allAgents, names)) this.strangers.asked.add(id);
+  }
+
+  /** What the refresh of a linked Channel's page changes here. */
+  private refreshHost(run: Run, resync: Resync): RefreshHost {
+    return {
+      resync,
+      setAgents: (read, newer) => {
+        const { names, tasks } = this.state;
+        this.allAgents = labelAgents(
+          withNewer(read, this.allAgents, (a) => a.id, newer),
+          names,
+        );
+        this.set({ agents: visibleAgents(this.allAgents, tasks), historicalAgents: this.allAgents });
+        if (names) run.refresh?.met(unnamed([], this.allAgents, names));
+      },
+      setTasks: (read, newer) => {
+        const tasks = withNewer(read, this.state.tasks, (t) => String(t.number), newer);
+        this.set({ tasks, agents: visibleAgents(this.allAgents, tasks) });
+      },
+      setNames: (read) => {
+        const names = read ?? resync.nameless;
+        const { snapshot, events, tasks } = this.state;
+        this.allAgents = labelAgents(this.allAgents, names);
+        this.set({
+          names,
+          myLogin: names.myLogin,
+          snapshot: snapshot && { ...snapshot, persons: [readerOf(names)] },
+          events: labelEvents(events, names),
+          agents: visibleAgents(this.allAgents, tasks),
+          historicalAgents: this.allAgents,
+        });
+        if (read) this.noteUnnamed();
+      },
+      setHistory: (read, newer) => {
+        const { snapshot, events, names } = this.state;
+        this.pages = read.pages;
+        this.set({
+          events: labelEvents(
+            withNewer(read.events, events, (e) => e.id, newer).sort((a, b) => a.seq - b.seq),
+            names,
+          ),
+          olderBefore: read.olderBefore,
+          snapshot: snapshot && { ...snapshot, unavailable: read.unavailable },
+        });
+      },
+      refreshing: () => this.set({ refreshed: this.state.refreshed + 1 }),
+      pages: async () => {
+        await this.olderPage;
+        const count = this.pages;
+        return { count, same: () => this.pages === count && !this.state.loadingOlder };
+      },
+    };
+  }
+
+  /** On a linked Channel: a live message with its Persons named, noted as newer than any read under way. */
+  private arrived(m: LiveMessage, refresh: Refresh): LiveMessage {
+    const { names } = this.state;
+    if (!names) return m;
+    if (m.type === "event") {
+      refresh.history.live(m.event.id);
+      refresh.met(unnamed([m.event], [], names));
+      return { ...m, event: labelEvents([m.event], names)[0] };
+    }
+    if (m.type === "agent") {
+      refresh.agents.live(m.agent.id);
+      refresh.met(unnamed([], [m.agent], names));
+      return { ...m, agent: labelAgents([m.agent], names)[0] };
+    }
+    if (m.type === "task") refresh.tasks.live(String(m.task.number));
+    return m;
+  }
+
+  private apply(m: LiveMessage) {
     const s = this.state;
     switch (m.type) {
       case "event": {
@@ -240,6 +404,18 @@ function upsert<T>(list: T[], item: T, match: (x: T) => boolean): T[] {
   return next;
 }
 
+/** What was read, except that what the page has `newer` stays as the page has it. */
+function withNewer<T>(read: T[], current: T[], idOf: (item: T) => string, newer: (id: string) => boolean): T[] {
+  const kept = new Map(current.flatMap((item) => (newer(idOf(item)) ? [[idOf(item), item] as const] : [])));
+  const merged = read.map((item) => {
+    const id = idOf(item);
+    const mine = kept.get(id);
+    kept.delete(id);
+    return mine ?? item;
+  });
+  return [...merged, ...kept.values()];
+}
+
 const StoreContext = createContext<ChannelStore | null>(null);
 
 export function ChannelProvider({ store, children }: { store: ChannelStore; children: ReactNode }) {
@@ -259,7 +435,18 @@ export function useChannel(): ChannelState {
 }
 
 export function useMe(): string {
-  return useStore().source.me;
+  const store = useStore();
+  return useSyncExternalStore(store.subscribe, () => store.get().names?.me ?? store.source.me);
+}
+
+/**
+ * The login to send for a Person who acts for themselves. On a linked Channel it is null while
+ * it is not loaded: what `useMe` gives then is only a label, and is never sent.
+ */
+export function useMyLogin(): string | null {
+  const { myLogin } = useChannel();
+  const me = useMe();
+  return myLogin === undefined ? me : myLogin;
 }
 
 /** What the Channel behind this Dashboard can do today. */

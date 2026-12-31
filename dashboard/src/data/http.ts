@@ -73,6 +73,7 @@ import {
   summaryPath,
   verdictsOf,
 } from "@shared/index";
+import { type Answer, LinkedChannel } from "./linked";
 import type {
   Capabilities,
   ChannelSource,
@@ -81,6 +82,7 @@ import type {
   EventPage,
   HistoryScope,
   LangfuseResult,
+  LoadedSnapshot,
   PublishArtifactResult,
   SpawnResult,
   TerminalFrame,
@@ -126,6 +128,7 @@ const ACTION_NAME: Record<PersonAction["type"], string> = {
  * - the Relay's settings are `GET /api/relay`.
  * The Worker has no `/api/snapshot`, so the snapshot is assembled from the routes that
  * exist, and an action whose route is missing answers with a readable refusal.
+ * A linked Channel answers `join` with a Person ID and no name: what differs there is in `linked`.
  */
 export class HttpChannelSource implements ChannelSource {
   /** The signed-in Person, their GitHub login, as the Channel answered `join` with. */
@@ -137,20 +140,41 @@ export class HttpChannelSource implements ChannelSource {
   private socket: WebSocket | null = null;
   /** Who watches each Agent's terminal from this page. */
   private readonly watching = new Map<AgentId, Set<(frame: TerminalFrame) => void>>();
+  /** Set only on a linked Channel. */
+  private readonly linked?: LinkedChannel;
+  readonly resync?: LinkedChannel;
+  readonly watchAccess?: (gone: () => void) => () => void;
 
   constructor(
     base: string,
     /** The Channel's repo, `owner/name`. */
     private readonly repo: string,
     me: string,
+    /** The signed-in Person's ID, on a linked Channel. */
+    personId?: string,
   ) {
     this.base = base.replace(/\/$/, "");
-    this.me = me;
+    if (personId === undefined) {
+      this.me = me;
+      return;
+    }
+    const linked = new LinkedChannel(this.base, repo, personId, (url) => this.request(url));
+    this.me = linked.nameless.me;
+    this.linked = linked;
+    this.resync = linked;
+    this.watchAccess = (gone) => linked.watchAccess(gone);
   }
 
   private async call<T>(path: string, init?: RequestInit): Promise<{ status: number; body: T | ErrorResponse | null }> {
+    const { status, body } = await this.request(`${this.base}${path}`, init);
+    return { status, body: body as T | ErrorResponse | null };
+  }
+
+  private async request(url: string, init?: RequestInit): Promise<Answer> {
+    // On a linked Channel nothing goes out, and no answer comes in, once access is gone.
+    const check = this.linked?.enter();
     // `include` also carries the cookie when VITE_CHANNEL_URL points at another origin.
-    const res = await fetch(`${this.base}${path}`, {
+    const res = await fetch(url, {
       ...init,
       credentials: "include",
       headers: { "content-type": "application/json" },
@@ -161,7 +185,8 @@ export class HttpChannelSource implements ChannelSource {
     } catch {
       /* empty or non-JSON body */
     }
-    return { status: res.status, body: body as T | ErrorResponse | null };
+    check?.();
+    return { status: res.status, body };
   }
 
   private async get<T>(path: string): Promise<T> {
@@ -188,7 +213,12 @@ export class HttpChannelSource implements ChannelSource {
         body: JSON.stringify({ timeZone }),
       });
       const body = (await res.json().catch(() => null)) as JoinResponse | ErrorResponse | null;
-      if (res.ok && body && "person" in body) return { ok: true, source: new HttpChannelSource(base, repo, body.person.name) };
+      if (res.ok && body && "person" in body) {
+        const { name, personId } = body.person as Partial<Person> & { personId?: string };
+        // A linked Channel answers with the Person's ID and no name.
+        if (name === undefined && personId !== undefined) return { ok: true, source: new HttpChannelSource(base, repo, "", personId) };
+        return { ok: true, source: new HttpChannelSource(base, repo, body.person.name) };
+      }
       const reason = body && "reason" in body ? String(body.reason) : `HTTP ${res.status}`;
       return { ok: false, status: res.status, reason };
     } catch {
@@ -212,7 +242,8 @@ export class HttpChannelSource implements ChannelSource {
     }
   }
 
-  async snapshot(): Promise<ChannelSnapshot> {
+  async snapshot(): Promise<LoadedSnapshot> {
+    if (this.linked) return this.linked.snapshot();
     // The Worker has no /api/snapshot yet, so assemble it from the routes it has.
     const joined = await this.join();
     if (!joined.ok) throw new Error(joined.reason);
@@ -257,7 +288,8 @@ export class HttpChannelSource implements ChannelSource {
 
   async agent(id: AgentId) {
     try {
-      return (await this.get<AgentSummary>(summaryPath(id))).agent;
+      const { agent } = await this.get<AgentSummary>(summaryPath(id));
+      return this.linked ? this.linked.agent(agent) : agent;
     } catch {
       return null;
     }
@@ -265,15 +297,15 @@ export class HttpChannelSource implements ChannelSource {
 
   async olderEvents(before: number): Promise<Pick<ChannelSnapshot, "events" | "verdicts" | "olderBefore">> {
     const page = await this.get<HistoryResponse>(`/api/events?tail=${MAX_HISTORY_LIMIT}&before=${before}`);
-    return { ...splitVerdicts(page.events), ...olderThan(page.events) };
+    return { ...splitVerdicts(this.events(page)), ...olderThan(page.events) };
   }
 
   async scopedEvents(scope: HistoryScope, before?: number): Promise<EventPage> {
     const of = "agent" in scope ? `agent=${encodeURIComponent(scope.agent)}` : `task=${scope.task}`;
     const page = await this.get<HistoryResponse>(`/api/events?tail=${SCOPED_PAGE}&${of}${before === undefined ? "" : `&before=${before}`}`);
     const oldest = page.events[0]?.seq;
-    const events = page.events.filter((e) => e.type !== "verdict");
-    const unavailable = page.unavailable === undefined ? {} : { unavailable: page.unavailable };
+    const events = this.events(page).filter((e) => e.type !== "verdict");
+    const unavailable = this.linked ? this.linked.gaps(page) : page.unavailable === undefined ? {} : { unavailable: page.unavailable };
     return page.events.length === SCOPED_PAGE && oldest !== undefined ? { events, olderBefore: oldest, ...unavailable } : { events, ...unavailable };
   }
 
@@ -284,13 +316,17 @@ export class HttpChannelSource implements ChannelSource {
         .slice(i, i + MAX_EVENT_IDS)
         .map(encodeURIComponent)
         .join(",");
-      pages.push(this.get<HistoryResponse>(`/api/events?ids=${some}`).then((r) => r.events));
+      pages.push(this.get<HistoryResponse>(`/api/events?ids=${some}`).then((r) => this.events(r)));
     }
     return (await Promise.all(pages)).flat().sort((a, b) => a.seq - b.seq);
   }
 
   async wakesAfter(after: number): Promise<ChannelEvent[]> {
-    return (await this.get<HistoryResponse>(`/api/events?type=wake&after=${after}&limit=${WAKES_PAGE}`)).events;
+    return this.events(await this.get<HistoryResponse>(`/api/events?type=wake&after=${after}&limit=${WAKES_PAGE}`));
+  }
+
+  private events(page: HistoryResponse): ChannelEvent[] {
+    return this.linked ? this.linked.events(page.events) : page.events;
   }
 
   subscribe(cursor: number, onMessage: (message: StreamMessage) => void, onState: (state: ConnectionState) => void): () => void {
@@ -299,8 +335,12 @@ export class HttpChannelSource implements ChannelSource {
     let closed = false;
     let last = cursor;
     let retry = 0;
+    const { linked } = this;
 
     const open = () => {
+      // Stopped while it waited to connect again.
+      if (linked && closed) return;
+      let opened = false;
       onState(retry === 0 ? "connecting" : "reconnecting");
       const url = new URL(`${this.base}/api/stream`, window.location.href);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -310,6 +350,11 @@ export class HttpChannelSource implements ChannelSource {
       socket = new WebSocket(url);
       this.socket = socket;
       socket.onopen = () => {
+        if (linked) {
+          if (closed) return;
+          opened = true;
+          linked.opened();
+        }
         retry = 0;
         onState("live");
         // A new socket watches nothing yet: ask again for every terminal this page shows.
@@ -322,6 +367,11 @@ export class HttpChannelSource implements ChannelSource {
           message = JSON.parse(String(e.data)) as StreamMessage;
         } catch {
           return; // the "pong" keepalive answer
+        }
+        if (linked) {
+          const known = closed ? null : linked.frame(message);
+          if (known === null) return;
+          message = known;
         }
         const terminal = message as unknown as TerminalFrame;
         if (terminal.type === "terminal.screen" || terminal.type === "terminal.refused") {
@@ -336,12 +386,12 @@ export class HttpChannelSource implements ChannelSource {
         }
         onMessage(message);
       };
-      socket.onclose = () => {
+      socket.onclose = (e?: CloseEvent) => {
         clearInterval(ping);
         if (closed) return;
         retry += 1;
         onState("reconnecting");
-        setTimeout(open, Math.min(10_000, 500 * 2 ** retry));
+        setTimeout(open, linked?.ended(opened, e?.code) ?? Math.min(10_000, 500 * 2 ** retry));
       };
     };
 

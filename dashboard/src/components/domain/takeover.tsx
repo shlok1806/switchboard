@@ -3,9 +3,15 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/atoms/Button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useCapabilities, useChannel, useMe, useStore } from "@/data/store";
+import { useCapabilities, useChannel, useMe, useMyLogin, useStore } from "@/data/store";
 import { holderName } from "@/lib/format";
 import { cn } from "@/lib/utils";
+
+/** Why a Person whose login a linked Channel's page does not have cannot take a Task themselves. */
+export const NO_LOGIN = "Your name has not loaded, so you cannot take this Task yourself. Load the page again.";
+
+/** The choice is kept by who it is: the list can change while the dialog is open. */
+const keyOf = (h: Holder) => (h.kind === "person" ? "me" : h.agentId);
 
 /**
  * Take over a Stale Claim (#11, ADR 0002): `POST /api/tasks/:n/takeover`. Only a
@@ -28,22 +34,24 @@ export function TakeoverAction({
 }) {
   const store = useStore();
   const me = useMe();
+  const myLogin = useMyLogin();
   const { agents } = useChannel();
   const can = useCapabilities();
   const [open, setOpen] = useState(false);
-  const [pick, setPick] = useState(0);
+  const [pick, setPick] = useState<string>();
   const [busy, setBusy] = useState(false);
   if (!task.claim?.stale || !can.takeover) return null;
 
   const from = task.claim.holder;
   const options: Holder[] = [
-    { kind: "person", person: me },
+    ...(myLogin === null ? [] : [{ kind: "person" as const, person: myLogin }]),
     ...agents.filter((a) => a.person === me && a.presence !== "gone").map((a): Holder => ({ kind: "agent", agentId: a.id })),
   ];
+  const to = options.find((h) => keyOf(h) === pick);
   const labelFor = (h: Holder) => (h.kind === "person" ? `Me (${h.person})` : holderName(h));
 
   const confirm = async () => {
-    const to = options[pick];
+    if (!to) return;
     setBusy(true);
     const result = await store.source.act({ type: "takeover", task: task.number, to });
     setBusy(false);
@@ -63,7 +71,7 @@ export function TakeoverAction({
         className={compact || line ? undefined : "w-full"}
         onClick={(e) => {
           e.stopPropagation();
-          setPick(0);
+          setPick(options[0] && keyOf(options[0]));
           setOpen(true);
         }}
       >
@@ -79,17 +87,18 @@ export function TakeoverAction({
           </DialogHeader>
           <fieldset className="flex flex-col gap-1">
             <legend className="mb-1.5 text-small text-ink-3">Give it to</legend>
-            {options.map((h, i) => (
+            {myLogin === null && <p className="mb-1.5 text-small text-ink-2">{NO_LOGIN}</p>}
+            {options.map((h) => (
               <label
-                key={i}
+                key={keyOf(h)}
                 className={cn(
                   "flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md px-3 text-row transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus",
-                  pick === i ? "bg-paper-3 text-ink" : "bg-paper-2 hover:bg-paper-3",
+                  h === to ? "bg-paper-3 text-ink" : "bg-paper-2 hover:bg-paper-3",
                 )}
               >
-                <input type="radio" name="takeover-to" checked={pick === i} onChange={() => setPick(i)} className="sr-only" />
-                <span aria-hidden className={cn("grid size-4 place-items-center rounded-full border", pick === i ? "border-ink" : "border-rule-2")}>
-                  {pick === i && <span className="size-2 rounded-full bg-ink" />}
+                <input type="radio" name="takeover-to" checked={h === to} onChange={() => setPick(keyOf(h))} className="sr-only" />
+                <span aria-hidden className={cn("grid size-4 place-items-center rounded-full border", h === to ? "border-ink" : "border-rule-2")}>
+                  {h === to && <span className="size-2 rounded-full bg-ink" />}
                 </span>
                 <span className="tabular-nums">{labelFor(h)}</span>
               </label>
@@ -99,7 +108,7 @@ export function TakeoverAction({
             <Button type="button" size="sm" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button type="button" variant="action" size="sm" disabled={busy} onClick={() => void confirm()}>
+            <Button type="button" variant="action" size="sm" disabled={busy || !to} onClick={() => void confirm()}>
               {busy ? "Taking over" : "Take over"}
             </Button>
           </DialogFooter>

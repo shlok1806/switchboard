@@ -30,6 +30,7 @@ import { Section } from "@/components/shell/section";
 import { ErrorPage } from "@/components/shell/states";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useScopedHistory } from "@/data/history";
+import { labelAgents } from "@/data/linked";
 import { useCapabilities, useChannel, useIndex, useMe, useStore } from "@/data/store";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ago, CAPTURE_LABEL, CLI_LABEL, hostName } from "@/lib/format";
@@ -43,6 +44,7 @@ type Part = "terminal" | "history";
 
 export function AgentDetail({ id, focus }: { id: string; focus?: "directive" }) {
   const { agentById } = useIndex();
+  const { names } = useChannel();
   const store = useStore();
   const [historical, setHistorical] = useState<Agent | null>();
   const current = agentById.get(id as AgentId);
@@ -57,7 +59,7 @@ export function AgentDetail({ id, focus }: { id: string; focus?: "directive" }) 
       active = false;
     };
   }, [current, id, store]);
-  const agent = current ?? historical;
+  const agent = current ?? (historical && labelAgents([historical], names)[0]);
   if (agent === undefined) return null;
   if (!agent) return <PastAgent id={id as AgentId} />;
   return <AgentPage key={agent.id} agent={agent} focus={focus} />;
@@ -581,7 +583,8 @@ function Relay({ agent, events, partial }: { agent: Agent; events: ChannelEvent[
             `${plus(interrupts, olderBefore !== undefined)} Interrupts, ${plus(queued, olderBefore !== undefined)} Queued`,
             !agent.canReceiveInterrupts && `${CLI_LABEL[agent.cli]} gets Interrupts as Queue`,
           ],
-          ["Proxy mode", agent.proxyMode === "raw" ? "Raw, full turns" : "Digest", !agent.secretMasking && "Secret masking is off"],
+          // A linked Channel does not say it, and its owner may have set either.
+          agent.proxyMode && ["Proxy mode", agent.proxyMode === "raw" ? "Raw, full turns" : "Digest", !agent.secretMasking && "Secret masking is off"],
         ]}
       />
     </Section>

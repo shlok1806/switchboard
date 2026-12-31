@@ -360,7 +360,7 @@ const clock = (at: Date, timeZone: string) => localTime(at, timeZone) || localTi
 /** The stream's state, while it is not live. A Channel that failed says so on its page instead. */
 function Connection() {
   const { connection, status } = useChannel();
-  if (connection === "live" || status === "error") return null;
+  if (connection === "live" || status === "error" || status === "gone") return null;
   return (
     <span role="status" className="min-w-0 truncate text-small text-ink-3">
       {status === "loading" ? "Joining the Channel" : "Reconnecting"}

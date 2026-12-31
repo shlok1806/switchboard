@@ -3333,7 +3333,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 
 ### The live step
 
-Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Since build 2a, Events, agents and `reload` are sent live on a linked Channel, and since build 2b Tasks too. The Dashboard cannot connect before build 3.
+Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Since build 2a, Events, agents and `reload` are sent live on a linked Channel, and since build 2b Tasks too. Since build 3 the Dashboard follows the stream.
 
 #### Build 1: the Organization's answer for a flush
 
@@ -3540,3 +3540,52 @@ A linked Channel now also sends `task` frames: when a Task changes, everybody co
 - **L1, sockets that wait for different very large Tasks make every flush slow.** Before each question the pump reads the first waiting Task of every socket, also when the window has no room. For 50 such sockets the builder measured 60 to 73 ms for one flush, against 3 ms; more sockets were not measured. The remedy, before any deployment: remember the length with the mark, and clear it when the Task is marked again. It is part of STATUS, open decision 2.
 
 The reviewer did not measure load, and did not test a relink to a second Workspace with Task frames. For that it relied on the code, on the tests of build 2a with Events, and on the new test of an unlink while a Task waits.
+
+#### Build 3: the Dashboard on a linked Channel
+
+The Dashboard now opens a linked Channel, follows its stream, reads again what the stream says nothing about, names Persons by OD-18's rule, and empties itself when access is gone. No Worker code changed. Everything new exists only when `join` answers with a `personId` and no `name`: then `HttpChannelSource` builds a `LinkedChannel` (`dashboard/src/data/linked.ts`), and only then does the source have `watchAccess` and `resync`. A test compares every request, socket address and label of an unlinked Channel with what they were before.
+
+**Names**
+- They come only from the Workspace page's answer (`GET /api/m1/workspaces/:id/roster`), so this page names exactly whom that page names to the same reader. A new answer replaces the old one. Refused twice, nobody has a name.
+- **The source always answers with short IDs, and the store puts the names in.** One function each labels Events and agents; the store, the three hooks in `history.ts`, the palette and the Agent page use them. So a place that forgot it would show a short ID, never an old name.
+- `snapshot.persons` holds only the reader. `GET /api/persons` is not asked, nor `GET /api/accounts`, which is closed on a linked Channel (OD-5).
+- A login on a Claim is shown as the Channel sends it (OD-26) and names nobody anywhere else.
+- `sessionStorage` holds one thing: the Workspace's ID, under `switchboard.workspace:<repo>`.
+
+**Take over.** `useMyLogin` gives what may be sent: the login in lower case, or null while it is not loaded. Then neither the dialog nor the palette offers it. What `useMe` gives is a label and is never sent.
+
+**Access that is gone.** The probe, its three refusals and its two causes are as in 5.3 of the plan. Two guards stop late answers:
+1. **The source** lets no request out once access is gone, and drops the answer to every request that was sent before, also when "Try again" has opened the Channel again meanwhile.
+2. **The store** takes in only its latest load, and a refresh that ended takes in nothing.
+
+After a refused "Try again" the source is closed again, so the page asks nothing by itself. The palette, the Start an Agent sheet, the toasts and every view are unmounted, and the hooks drop their own rows.
+
+**Refresh** (`Refresh` in `linked.ts`). Two rules decide which answer counts, for each of the four parts:
+- A read that began earlier never replaces one that began later.
+- What arrived live, or came as the answer to a Claim, since the read began stays.
+
+A refusal counts only if the same connection was live from the question to the answer, and the count starts at zero with each connection.
+
+**Differences from the plan**
+- `resync` is an object with one read for each part, not one method. The store times and judges each part by itself.
+- **The Channel's answer to a page of history always has a gap without agents** (`managed_local_history_unavailable`). Drawn as it came, it would have broken Activity and the Agent page. It is now one sentence: "Local history is not available on a linked Channel."
+- A 401 counts as a refusal of names, agents and Tasks, as it does for the probe.
+- **After "Try again" the Workspace may be searched for once more.** The stored ID is forgotten when access is gone, and without a search the page would have no names until it is loaded anew.
+- The load waits at most 1.5 s for the names. Later ones are put in when they come.
+- From the stream only `event`, `agent`, `task` and `reload` are taken.
+- In the dialog, an agent that was chosen and has left the list leaves nothing chosen, and the button is disabled, on every Channel. Before, the choice went by place, and another holder could take it.
+
+**Known limits**
+- A view that still compares with `source.me` (`ArtifactsView.tsx`, "yours") knows only the short ID. Artifacts are closed on a linked Channel until their slice.
+- The Agent page offers "Share raw turns" also where the mode is unknown, as it did before. The Channel accepts it from the owner (channel.ts, operation agent.proxy-mode) and stores it, but a linked Channel refuses raw turns in every mode, so nothing raw is shared there. The page never learns the mode, so the entry never offers the way back, and the stored mode would count again after an unlink. Open question for Pranay in OVERSEER.md.
+- The Hosts page still fails on a Host of a linked Channel, because the Channel leaves out its folders (B4a-5).
+- The head of the page of an Agent that has left the list is read once, when the page opens. Its History is read again, its head is not.
+- A changed login, or a Person the reader may see since, shows only with the next reading of the names: after a connection, or after something by a Person the page does not know.
+
+**Tests.** `dashboard/test/linked-channel.test.tsx`: 83 cases for D1 to D16, the races, the requests after access is gone, the storage and the unlinked Channel. Time is fake and the random delay is fixed. No existing test changed.
+
+**Mutations** (`mutants.log`, heading "Build 3", logs `3-mutant-*.log`): 116 were run, each alone in a scratch copy, beside a control that passed: the plan's 31 for the Dashboard (67 is build 4) and 85 for protections without a mutation in the plan. All are caught by an assertion of the test that is named for them. The first round left survivors. One break was the plan's 65: the test let the refusals stop too late to tell it apart. The others were weak cases too, except one: a call that closed the Start an Agent sheet did nothing, because the sheet closes itself, and it was taken out. The test of the unlinked Channel also passes on the source from before this build (`3-unlinked-on-head.log`).
+
+**For build 4**
+- `rememberWorkspace(repo, workspaceId)` in `linked.ts` stores the ID for the link of OD-37. It expects the repo as the Channel's page has it: `channelKey`.
+- The gone page links to `/#/org`.

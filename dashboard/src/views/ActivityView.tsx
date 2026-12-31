@@ -24,6 +24,7 @@ import { PageHead } from "@/components/shell/page-head";
 import { EmptyState } from "@/components/shell/states";
 import { useEventDetail } from "@/data/history";
 import { interruptKey, isInterrupt, markSeen, useInterrupts } from "@/data/interrupts";
+import { personIdOf } from "@/data/linked";
 import { useCapabilities, useChannel, useIndex, useStore } from "@/data/store";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { CAPTURE_LABEL, EVENT_TYPE_LABEL, VERDICT_LABEL, VERDICT_OPTIONS } from "@/lib/format";
@@ -46,12 +47,24 @@ type Item =
 const whoKey = (e: ChannelEvent) => (e.actor.kind === "agent" ? e.actor.agentId : e.actor.kind === "person" ? `person:${e.actor.person}` : e.actor.kind);
 
 export function ActivityView({ selected, byTurn = false, turn }: { selected?: string; byTurn?: boolean; turn?: string }) {
-  const { events, verdictsByEvent, agents, tasks, snapshot, fresh, olderBefore, loadingOlder, loads } = useChannel();
+  const { events, verdictsByEvent, agents, tasks, snapshot, fresh, olderBefore, loadingOlder, loads, names } = useChannel();
   const store = useStore();
   const { agentById, taskByNumber } = useIndex();
   const mobile = useIsMobile();
   const can = useCapabilities();
-  const [filters, setFilters] = useState<FeedFilters>(EMPTY_FILTERS);
+  const [chosen, setFilters] = useState<FeedFilters>(EMPTY_FILTERS);
+  // A linked Channel's page lists only its reader; of the others it offers those whose Update it shows.
+  const persons = useMemo(() => {
+    const listed = (snapshot?.persons ?? []).map((p) => p.name);
+    const authors = events.flatMap((e) => (e.type === "update" && e.actor.kind === "person" && personIdOf(e.actor) !== undefined ? [e.actor.person] : []));
+    return [...new Set([...listed, ...authors])];
+  }, [snapshot, events]);
+  // There a Person can lose their name, or their last row: a filter by them then ends.
+  const unknown = names !== undefined && chosen.person !== "" && !persons.includes(chosen.person);
+  const filters = useMemo(() => (unknown ? { ...chosen, person: "" } : chosen), [chosen, unknown]);
+  useEffect(() => {
+    if (unknown) setFilters((f) => ({ ...f, person: "" }));
+  }, [unknown]);
   const [group, setGroup] = useState<Group>(byTurn ? "turn" : "flat");
   const [open, setOpen] = useState<Set<string>>(() => new Set(turn ? [turn] : []));
   const [limit, setLimit] = useState(SHOW);
@@ -321,7 +334,7 @@ export function ActivityView({ selected, byTurn = false, turn }: { selected?: st
                 value={filters.person}
                 onChange={set("person")}
                 allLabel="Any Person"
-                options={(snapshot?.persons ?? []).map((p) => ({ value: p.name, label: p.name }))}
+                options={persons.map((p) => ({ value: p, label: p }))}
               />
               <FilterSelect
                 label="Agent"

@@ -56,14 +56,15 @@ export function WithCode({ text }: { text: string }) {
  * The Hosts this Person may start Agents on, their own and other Persons' that allow them
  * (ADR 0028), and the Channel's cap on Agents Hosts run, read as the Hosts page reads them:
  * again when a Host comes or goes, an Agent on one starts or stops, or `again` changes.
- * `null` while loading.
+ * `null` while loading. A linked Channel does not say a Host's folders, and without them no Agent
+ * can be started on it: such a Host is left out.
  */
 function useMyHosts(again: number): { hosts: Host[]; cap?: number; running?: number; problem?: string } | null {
   const me = useMe();
   const { hosts: response, problem } = useHosts(again);
   if (response === undefined) return problem === undefined ? null : { hosts: [], problem };
   if (response === null) return { hosts: [] };
-  return { hosts: response.hosts.filter((h) => hostAllows(h, me)), cap: response.cap, running: response.running };
+  return { hosts: response.hosts.filter((h) => h.roots !== undefined && hostAllows(h, me)), cap: response.cap, running: response.running };
 }
 
 /** One field, its label above it in 13 ink-3 (design.md), a note under it. */

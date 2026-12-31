@@ -8,7 +8,7 @@
  */
 
 import type { Agent, AgentId, ChannelEvent, Task } from "@shared/index";
-import { type KeyboardEvent, type ReactNode, useCallback, useMemo, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/atoms/Button";
 import { Segmented } from "@/components/atoms/Segmented";
@@ -49,7 +49,7 @@ type Card = { id: string; name: string; column: Column; task: Task };
 type Show = "all" | "mine" | "stale" | "blocked";
 
 export function TasksView() {
-  const { tasks, agents, snapshot } = useChannel();
+  const { tasks, agents, snapshot, names: labels } = useChannel();
   const { agentById, taskByNumber } = useIndex();
   const me = useMe();
   const claims = useClaims();
@@ -68,7 +68,7 @@ export function TasksView() {
   const twoByTwo = !mobile && viewWidth > 0 && viewWidth < 4 * 200 + 3 * 16;
   const stacked = mobile || twoByTwo;
   const [show, setShow] = useState<Show>("all");
-  const [person, setPerson] = useState("");
+  const [chosen, setPerson] = useState("");
   const [agent, setAgent] = useState("");
   const [picked, setPicked] = useState<number | null>(null);
   // On a phone the picked Task opens as a sheet, and only when a card is tapped.
@@ -87,6 +87,12 @@ export function TasksView() {
     }
     return [...names].sort();
   }, [snapshot, tasks, agentById]);
+  // On a linked Channel a Person can lose their name, or their last Task: a filter by them then ends.
+  const unknown = labels !== undefined && chosen !== "" && !persons.includes(chosen);
+  const person = unknown ? "" : chosen;
+  useEffect(() => {
+    if (unknown) setPerson("");
+  }, [unknown]);
 
   const blocked = (t: Task) => openBlockers(t, taskByNumber).length > 0 || (t.claim?.blockedBy?.length ?? 0) > 0;
   const mine = (t: Task) => (t.claim ? heldByMe(t.claim.holder, me, agentById) : false);

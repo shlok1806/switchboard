@@ -6,7 +6,7 @@ import { PhoneBar, SectionBar, TabBar, TopBar } from "@/components/shell/nav";
 import { ErrorPage, LateSkeleton, LoadingStatus, ViewErrorBoundary, ViewSkeleton } from "@/components/shell/states";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useChannel, useIndex } from "@/data/store";
+import { useChannel, useIndex, useStore } from "@/data/store";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { href, type Route, useRoute } from "@/lib/router";
 import { channelRepo, signOut } from "@/lib/session";
@@ -46,6 +46,33 @@ function pageOf(route: Route): string {
   }
 }
 
+/** Access to a linked Channel ended. "Try again" loads it without loading the page, which would end on the sign-in screen. */
+function AccessGone() {
+  const store = useStore();
+  const [trying, setTrying] = useState(false);
+  const again = () => {
+    setTrying(true);
+    void store.tryAgain().finally(() => setTrying(false));
+  };
+  return (
+    <ErrorPage
+      title="You no longer have access to this Channel, or your sign-in has ended"
+      actions={
+        <>
+          <Button variant="primary" disabled={trying} onClick={again}>
+            {trying ? "Trying again" : "Try again"}
+          </Button>
+          <a href="/#/org" className={buttonVariants()}>
+            Your Organizations
+          </a>
+        </>
+      }
+    >
+      This page shows nothing of the Channel any more. A manager of its Workspace can give you access again.
+    </ErrorPage>
+  );
+}
+
 export default function App() {
   const state = useChannel();
   const route = useRoute();
@@ -67,6 +94,12 @@ export default function App() {
     if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
   }, [page]);
 
+  // What lies over the page goes with the Channel, and does not open again with it.
+  const gone = state.status === "gone";
+  useEffect(() => {
+    if (gone) setPalette(false);
+  }, [gone]);
+
   const repo = state.snapshot?.channel.repo ?? channelRepo() ?? "";
   const content =
     state.status === "loading" ? (
@@ -86,6 +119,8 @@ export default function App() {
       >
         The Dashboard could not read this Channel. Your Agents keep working; their Updates wait on the Channel until it answers.
       </ErrorPage>
+    ) : gone ? (
+      <AccessGone />
     ) : (
       <ViewErrorBoundary key={page}>
         <Suspense fallback={<LateSkeleton view={route.view} />}>
@@ -142,15 +177,19 @@ export default function App() {
         </main>
         {mobile && <TabBar route={route} />}
       </div>
-      <CommandPalette open={palette} onOpenChange={setPalette} route={route} />
-      <StartAgentSheet />
-      {/* On a phone toasts come in from the top, so they never cover the composer or the tab bar. */}
-      <Toaster
-        position={mobile ? "top-center" : "bottom-right"}
-        offset={{ bottom: "24px", right: "24px" }}
-        mobileOffset={{ top: "calc(var(--topbar-h) + 8px)" }}
-        closeButton
-      />
+      {!gone && (
+        <>
+          <CommandPalette open={palette} onOpenChange={setPalette} route={route} />
+          <StartAgentSheet />
+          {/* On a phone toasts come in from the top, so they never cover the composer or the tab bar. */}
+          <Toaster
+            position={mobile ? "top-center" : "bottom-right"}
+            offset={{ bottom: "24px", right: "24px" }}
+            mobileOffset={{ top: "calc(var(--topbar-h) + 8px)" }}
+            closeButton
+          />
+        </>
+      )}
     </TooltipProvider>
   );
 }

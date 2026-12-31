@@ -33,6 +33,7 @@ import type {
   TerminalRefusedFrame,
   TerminalScreenFrame,
 } from "@shared/index";
+import type { Names } from "./linked";
 
 /** A spawn answers with the Agent once it is on the Channel, or with the Host still starting it (ADR 0015). */
 export type SpawnResult = { ok: true; answer: SpawnAgentResponse } | { ok: false; reason: string };
@@ -67,6 +68,27 @@ export interface EventPage {
   olderBefore?: number;
   /** The Local Events this page could not read: their machines are away (ADR 0037). */
   unavailable?: HistoryGap[];
+}
+
+/** The snapshot, which on a linked Channel comes with the reading of the Persons' names. */
+export type LoadedSnapshot = ChannelSnapshot & { names?: PartRead<Names> };
+
+/** One part read again: what it is now, or whether it was refused rather than not answered. */
+export type PartRead<T> = { ok: true; value: T } | { ok: false; refused: boolean };
+
+/** The latest pages of the Channel's history, oldest Event first, and how many pages they are. */
+export interface HistoryPages extends EventPage {
+  pages: number;
+}
+
+/** The parts of a linked Channel's page that are read again while it is open. None of them throws. */
+export interface Resync {
+  /** What Persons are called while nobody's name is loaded. */
+  readonly nameless: Names;
+  agents(): Promise<PartRead<Agent[]>>;
+  tasks(): Promise<PartRead<Task[]>>;
+  names(): Promise<PartRead<Names>>;
+  history(pages: number): Promise<PartRead<HistoryPages>>;
 }
 
 /**
@@ -126,7 +148,7 @@ export interface ChannelSource {
   /** True for the simulated Channel, so the UI can say it is a demo. */
   readonly isMock: boolean;
   /** The Channel now, with only its latest Events: older ones come from `olderEvents`. */
-  snapshot(): Promise<ChannelSnapshot>;
+  snapshot(): Promise<LoadedSnapshot>;
   /** One Agent by address, including a Gone Agent no longer in the current roster. */
   agent(id: AgentId): Promise<Agent | null>;
   /** The page of Events before `seq`, oldest first, with `olderBefore` set when there are older ones still. */
@@ -142,6 +164,13 @@ export interface ChannelSource {
    * behind to replay what it missed sends `reload`: the subscriber loads the snapshot again.
    */
   subscribe(cursor: number, onMessage: (message: StreamMessage) => void, onState: (state: ConnectionState) => void): () => void;
+  /**
+   * Only on a linked Channel: `gone` is called once, when this Person's access is gone. From
+   * then on the source asks nothing, until this is called again. Returns how to stop watching.
+   */
+  watchAccess?(gone: () => void): () => void;
+  /** Only on a linked Channel: reads parts of the page again, where the stream says nothing. */
+  readonly resync?: Resync;
   act(action: PersonAction): Promise<ActionResult>;
   /** Create a Task. The Channel creates the GitHub Issue first. */
   createTask(request: CreateTaskRequest): Promise<{ ok: true; task: Task } | { ok: false; reason: string }>;

@@ -13,10 +13,12 @@ import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ownedName } from "@/components/domain/fleet";
 import { openStartAgent, useMayControl } from "@/components/domain/start-agent";
+import { NO_LOGIN } from "@/components/domain/takeover";
 import { VIEWS } from "@/components/shell/nav";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { useHostsSupported } from "@/data/hosts";
-import { useCapabilities, useChannel, useMe, useStore } from "@/data/store";
+import { labelAgents } from "@/data/linked";
+import { useCapabilities, useChannel, useMyLogin, useStore } from "@/data/store";
 import { setDensity, useDensity } from "@/lib/density";
 import { PRESENCE_LABEL } from "@/lib/format";
 import { pickedAgent, recentAgents } from "@/lib/recent";
@@ -97,15 +99,17 @@ function useOtherChannels(open: boolean): string[] {
 }
 
 export function CommandPalette({ open, onOpenChange, route }: { open: boolean; onOpenChange: (o: boolean) => void; route: Route }) {
-  const { tasks, agents } = useChannel();
+  const { tasks, agents, names } = useChannel();
   const store = useStore();
-  const me = useMe();
+  const myLogin = useMyLogin();
   const can = useCapabilities();
   const { choice, set } = useTheme();
   const hosts = useHostsSupported();
   const density = useDensity();
   const channels = useOtherChannels(open);
-  const [step, setStep] = useState<Step>({ kind: "root" });
+  const [picked, setStep] = useState<Step>({ kind: "root" });
+  // The picked Agent, with its Person as they are called now.
+  const step = "agent" in picked ? { ...picked, agent: labelAgents([picked.agent], names)[0] } : picked;
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -192,9 +196,9 @@ export function CommandPalette({ open, onOpenChange, route }: { open: boolean; o
   };
 
   const takeOver = async (t: Task) => {
-    if (busy) return;
+    if (busy || myLogin === null) return;
     setBusy(true);
-    const r = await store.source.act({ type: "takeover", task: t.number, to: { kind: "person", person: me } });
+    const r = await store.source.act({ type: "takeover", task: t.number, to: { kind: "person", person: myLogin } });
     setBusy(false);
     if (!r.ok) return void toast.error(`Could not take over #${t.number}`, { description: r.reason });
     toast.success(`You hold #${t.number} now`, { description: t.title });
@@ -280,9 +284,9 @@ export function CommandPalette({ open, onOpenChange, route }: { open: boolean; o
     body = (
       <>
         <CommandEmpty>{stale.length === 0 ? "No Task is Stale." : "No Stale Task matches."}</CommandEmpty>
-        <CommandGroup heading="Stale Tasks: you hold the one you pick">
+        <CommandGroup heading={myLogin === null ? NO_LOGIN : "Stale Tasks: you hold the one you pick"}>
           {stale.map((t) => (
-            <CommandItem key={t.number} value={`#${t.number} ${t.title}`} disabled={busy} onSelect={() => void takeOver(t)}>
+            <CommandItem key={t.number} value={`#${t.number} ${t.title}`} disabled={busy || myLogin === null} onSelect={() => void takeOver(t)}>
               <span className="text-small text-ink-3 tabular-nums">#{t.number}</span>
               <span className="truncate">{t.title}</span>
             </CommandItem>
