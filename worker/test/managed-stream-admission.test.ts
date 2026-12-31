@@ -1,7 +1,7 @@
 // B4a-2: a linked Channel admits a WebSocket only for a credential verified at the upgrade, holds
 // it on a renewing lease, and closes it with 4403 when eligibility ends. Every case goes through
 // the real Worker route with real Organization and directory objects, unless it must place a
-// failure or a race inside one authority call. No data flows yet (B4a-3, B4a-4).
+// failure or a race inside one authority call. What flows is tested in managed-stream-live.test.ts.
 import { env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonActor } from "../../shared/src/m1";
@@ -126,7 +126,7 @@ describe("admission of a verified credential", () => {
       expect(others).toEqual([]);
       expect(state.getTags(ws)).toEqual(["alice", "binding:1"]);
       const notes = attached(ws);
-      expect(Object.keys(notes).sort()).toEqual(["managedChannel", "managedLease", "managedSubject"]);
+      expect(Object.keys(notes).sort()).toEqual(["managedChannel", "managedLease", "managedStream", "managedSubject"]);
       expect(notes.managedChannel).toBe(f.repo);
       expect(notes.managedSubject).toMatchObject({
         kind: "person",
@@ -156,13 +156,18 @@ describe("admission of a verified credential", () => {
       expect(state.getTags(ws)).toEqual(["alice", `agent:${f.targetId}`, "binding:1"]);
       const notes = attached(ws);
       // Exactly these: an `agent` or `executionId` here would start Directive delivery.
-      expect(Object.keys(notes).sort()).toEqual(["managedChannel", "managedLease", "managedSubject"]);
+      expect(Object.keys(notes).sort()).toEqual(["managedChannel", "managedLease", "managedStream", "managedSubject"]);
       expect(notes.managedSubject).toMatchObject({ kind: "execution", executionId: f.executionId });
       const stored = JSON.stringify(notes);
       expect(stored).not.toContain(f.credential);
       expect(stored).not.toContain(f.credential.split(".")[3]);
     });
-    expect(stream.messages).toEqual([]);
+    // The fixture's one presence Event, as a read gives it.
+    const read = await nativeFetch(`/r/${f.repo}/api/events?after=0`, f.credential);
+    const { events } = await read.json<{ events: unknown[] }>();
+    expect(events).toMatchObject([{ type: "presence", actor: { agentId: f.targetId } }]);
+    await until("the backlog to arrive", () => stream.messages.length > 0, 4000);
+    expect(stream.messages.map((text) => JSON.parse(String(text)))).toEqual([{ type: "event", event: events[0] }]);
   });
 
   it("never becomes whoever the request names: Alice's credential is Alice's stream", async () => {
@@ -766,8 +771,8 @@ describe("closing an admitted stream", () => {
   }, 15_000);
 });
 
-describe("nothing flows yet", () => {
-  it("sends no frame for a posted Update or a Directive", async () => {
+describe("what flows on an admitted stream, and what stays closed", () => {
+  it("sends a posted Update to every reader, and nothing for a Directive", async () => {
     const f = await subscribed();
     const agent = await open(f, { token: f.credential, query: "?after=0" });
     const person = await open(f, { token: f.token });
@@ -780,9 +785,15 @@ describe("nothing flows yet", () => {
     expect((await post("/api/updates", { text: "to everyone" })).status).toBe(201);
     const directive = await post("/api/directives", { to: f.targetId, text: "do this" });
     expect(directive.status).toBeLessThan(300);
+    await until("the Update to arrive", () => agent.messages.length > 1 && person.messages.length > 0, 4000);
+    // Nothing follows it: a flush later, there is still nothing of the Directive.
     await new Promise((r) => setTimeout(r, 300));
-    expect(agent.messages).toEqual([]);
-    expect(person.messages).toEqual([]);
+    const read = await nativeFetch(`/r/${f.repo}/api/events?after=0`, f.credential);
+    const { events } = await read.json<{ events: { type: string }[] }>();
+    expect(events.map(({ type }) => type)).toEqual(["presence", "update"]);
+    const frames = events.map((event) => ({ type: "event", event }));
+    expect(agent.messages.map((text) => JSON.parse(String(text)))).toEqual(frames);
+    expect(person.messages.map((text) => JSON.parse(String(text)))).toEqual(frames.slice(1));
     expect(agent.closed()).toBeNull();
   });
 
@@ -805,6 +816,7 @@ describe("nothing flows yet", () => {
       expect(Object.keys(attached(openSockets(state)[0] as WebSocket)).sort()).toEqual([
         "managedChannel",
         "managedLease",
+        "managedStream",
         "managedSubject",
       ]);
     });

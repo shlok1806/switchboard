@@ -35,7 +35,7 @@ export class ManagedUpdateSources {
 }
 
 /** The stamps of these Events. Without the table no Update has one. */
-function updateSources(sql: SqlStorage, events: readonly string[]): Map<string, UpdateSource> {
+export function updateSources(sql: SqlStorage, events: readonly string[]): Map<string, UpdateSource> {
   if (events.length === 0) return new Map();
   try {
     const rows = sql
@@ -52,13 +52,13 @@ function updateSources(sql: SqlStorage, events: readonly string[]): Map<string, 
 }
 
 /** The author to ask the Organization about, or null when the stamp and the Event name different kinds. */
-function authorOf(event: ChannelEvent, source: UpdateSource): UpdateAuthor | null {
+export function authorOf(event: ChannelEvent, source: UpdateSource): UpdateAuthor | null {
   if (event.actor.kind === "person" && source.kind === "person") return { kind: "person", personId: source.author };
   if (event.actor.kind === "agent" && source.kind === "execution")
     return { kind: "execution", executionId: source.author, agentId: event.actor.agentId };
   return null;
 }
-const attributionOf = (author: UpdateAuthor): SafeAttribution =>
+export const attributionOf = (author: UpdateAuthor): SafeAttribution =>
   author.kind === "person"
     ? { kind: "person", personId: author.personId }
     : { kind: "agent", agentId: author.agentId as AgentId };

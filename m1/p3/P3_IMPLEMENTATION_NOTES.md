@@ -2730,7 +2730,7 @@ Plan: `m1/p3/B4A2_PLAN.md`. A linked Channel admits a WebSocket for a verified P
 
 **For later slices.**
 - CLI streams send `?token=`, so on a linked Channel they get 404. They need an `Authorization` header: agents in B4a-4, the Host supervisor in B4a-5.
-- The Dashboard connects to a linked Channel and shows "live" while receiving nothing until B4a-4.
+- **Corrected in the live step, build 2a.** This line said that the Dashboard connects to a linked Channel and shows "live" while receiving nothing. It does not connect: it sends the encrypted cursor of the history as `after`, admission takes only a number and answers 404, and the page stays "reconnecting". Build 3 makes it send the newest `seq`.
 - B4b needs its own verified Person path for MCP connectors.
 
 #### B4a-2 review (fresh context) and fixes (M1-P3-81)
@@ -3147,7 +3147,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 | Librarian feed (`managed-librarian.ts`) | The worst. Reads every Event from the start: 503 past 10,000 Events of any type. It also makes at least two checks for each Update or claim change that it uses |
 | `GET /api/agents` | Two checks for each running agent, one after another, and each agent is pinned early, so every later fence queries it. With hundreds of agents that can pass 2,000 ms, which is a 404; the Dashboard then shows an empty list |
 | `GET /api/memory` | Two checks for each running agent, one after another. It has no total deadline, so it gets slow rather than failing |
-| Stream backlog and the connector (closed today) | Their Events part has this fix. Their agents part still checks and pins each agent early. The live step must deal with it |
+| Stream backlog and the connector (closed today) | Their Events part has this fix. Their agents part still checks and pins each agent early. The live step does not use these queries: its pump asks `authorizeStreamFlush` once for all sockets and agents (build 2a). For the connector the fault stays |
 
 **Differences from the plan**
 - E1, the test of `settle`, is in the new test file and not in `managed-query-executor.test.ts`.
@@ -3333,7 +3333,7 @@ Every 404 came after 2,001 to 2,025 ms. After the change every read is a 200 wit
 
 ### The live step
 
-Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Until build 2a, nothing is sent live on a linked Channel.
+Plan: `m1/p3/B4A4A_3B_PLAN.md` (OD-7, with OD-26, OD-27, OD-29, OD-33 and OD-37). It is built in five parts: 1, 2a, 2b, 3 and 4. Since build 2a, Events, agents and `reload` are sent live on a linked Channel; Tasks follow in build 2b. The Dashboard cannot connect before build 3.
 
 #### Build 1: the Organization's answer for a flush
 
@@ -3381,3 +3381,100 @@ A "flush" is one round of the sender loop that build 2a adds. Before it sends an
 **Build 1: review, gate and close.** Commit M1-P3-119 (`1407415`), records to M1-P3-122. Reviewed as `3447189..2c1c12e`. **Independent review, one pass: GO,** no finding. Four notes for build 2a: (1) a run's `deadline` is its grant's end and is not cut to 2,000 ms, and authors have none, so the recipient's own deadline must hold for every frame; (2) authors and runs are answered as soon as any recipient has any right, so a list that is not empty permits nothing; (3) the Channel's check that a run is active needs a test that fails without it at the send; (4) a Person removed only in the Identity directory still gets an answer until the next renewal, at most 5 s.
 
 **Gate.** `GATE PASSED` on `2c1c12e` (`~/code/m1-logs/b4a-4a-3b/gate-1231-140521-2c1c12e-29247`): worker 2842 passed and 2 skipped (opt-in live tests), CLI 717, Dashboard 265, 253 screenshots; lint, typecheck, build and hook tests exit 0. **D5:** 137 frozen files, 0 differ. A run before it on `7b58421` was cut off: the Mac slept, and the screenshot step then waited for Chrome without a limit. No step of it had failed.
+
+#### Build 2a: the pump, which sends Events and agents live
+
+A linked Channel now sends live Updates, wakes, presence Events, agents and `reload`. No `task` frame goes out before build 2b. The "pump" is the one sender loop of a Channel (`worker/src/managed-pump.ts`): it notes that something happened, and at most every 250 ms runs one "flush" for all open sockets together. It decides nothing about access. Unlinked Channels never touch it.
+
+**From an Event to a frame**
+1. **A mark.** `broadcast()` on a linked Channel sends nothing. It tells the pump that an Event is stored, or which agent changed. A heartbeat, and the end of a registration, mark the agent too, because neither is broadcast at a moment when it could be shown.
+2. **A flush, always later.** An Update's stamp is written after its broadcast. A flush in the same step would treat the Update as one without a stamp and lose it.
+3. **One question for all sockets,** `Organization.authorizeStreamFlush` (build 1), with 250 recipients in a call. What stored facts hide from everybody is left out before, so that one bad row cannot spoil the question. If nothing is left, nobody is asked.
+4. **One frame for each recipient,** built from its own part of the answer: Events in `seq` order, then agents.
+5. **Every send through `#sendManaged`,** with nothing awaited between a check and its send. It checks lease, binding, revision floor and `until`, and asks whether the recipient is still the one that was asked about. For an unstamped row or an agent it also asks whether that agent's run is still active here (points 1 and 4 of the build 1 review).
+
+**How long a right can outlive its end**
+
+| Case | Bound |
+|---|---|
+| The policy change is pushed | The next send is refused. The socket closes, and its client connects again |
+| The push is lost | An answer holds 2 s, counted from before the question. After that nothing more goes out |
+| The push is lost, and nothing happens on the Channel | The socket closes at its renewal, at most 5 s later, having received nothing |
+
+**Every policy change reconnects everybody** on every linked Channel of the Organization. The end of an agent's run is such a change, and so is a second registration of an agent whose earlier run is still active. An answer counts for a socket only if its lease has the same policy revision.
+
+**Where this differs from the approved Part 3.** The table and the rulings are in section 3 of the plan. For this build: addressed Updates and those of ended runs are live too (OD-13, OD-3); the Task number is decided for each recipient (OD-20); the list of agents is not sent on a connection, and a page must read it again (OD-27 (a)); a refused kind leaves one audit row for each connection (OD-27 (b)); only Events cause a `reload` (OD-27 (c)); the presence Event of a registration does not come live (OD-27 (d)).
+
+**The cursor** (`managedStream.after` on the attachment, so it survives hibernation). The socket has passed every Event up to it, sent or hidden. It starts at `?after=`, or at the newest Event without one. It moves in three ways:
+
+| In this window, for this socket | The cursor moves |
+|---|---|
+| A row waits for the clock, or an Event's send was refused | Directly in front of that row |
+| All was sent or is hidden, and more may follow | To the last row the reader walked. The next flush follows without a new mark |
+| All was sent or is hidden, and nothing follows | To the newest Event at the start of the flush |
+
+**What the pump relies on in the reader** (`managedEventWindow`, half C). With `page`, `nextInternal` is the last row walked, also a hidden one, and `exhausted` means that nothing is left. While a window is empty and not exhausted, the pump reads on with the same reader. A reader that stands still ends the flush like a failed call. The code was compared with this contract before the build, and it fits.
+
+**Checks that look double and are not.** The reader's SQL already leaves out a stamp of another Workspace and the unstamped rows of agents that are not running. **While an index is still to be built it leaves out nothing,** and the pump's own checks are the only ones. They keep the promise of OD-17 that another Workspace never sees Updates from before a relink. Mutations 4, 5 and 123, and 128 of build 1, are caught only with the index pending. They must not be called equivalent.
+
+**How much a socket is sent in 10 s: two shares that never mix**
+
+| Share | Limit | When it is used up |
+|---|---|---|
+| Events | 100 messages or 384 KB | One `reload`, then Events rest for 30 s. Agents go on |
+| Agents, and Tasks from build 2b | 100 messages or 128 KB | They wait. Never a `reload` |
+
+More than 100 waiting Events that this reader may see also give one `reload` instead. Hidden Events never count.
+
+**The rule of the second share** (OD-33) is one function without state, `fits` in `worker/src/managed-stream-budget.ts`, and it is asked before every single send. It is complete, with its conditions for Tasks. It looks only at sums, so it holds in every order. It promises, in each window:
+- room for the first change of 50 different agents;
+- room for ten Tasks, while together they have at most 71 KB, and for the first Task at any size;
+- never more than 100 messages, and more than 128 KB only with exactly one Task. **So one very large Task may pass the 512 KB of both shares once, by less than its own size,** as OD-29 allows.
+
+U1 and U2 visit every state that any order of messages can reach (84,501 by their counts) and check each promise in each one. No state was found in which one of the three does not hold.
+
+| What waits | The last one shows after |
+|---|---|
+| The first change of an agent, with at most 50 changing in the window | No wait |
+| A further change of the same agent in the same window | No wait while there is room, otherwise at most 10 s |
+| 100, 200, 300 or 500 agents that change at once | About 10, 20, 30 or 50 s |
+| 200 Tasks of 1.9 KB, 3 KB, 10 KB, or above 48 KB (build 2b) | 30 to 40 s, 60 to 70 s, about 4 minutes, about 33 minutes |
+| The same while more than 50 agents change in each window (build 2b) | Longer: 40 Tasks for each window beside 60 agents, ten beside 90 |
+
+A mere sign of life of an agent goes at most every 15 s. A broadcast that changes nothing a linked reader sees (a name, a model, an approval prompt) counts as one, so it cannot use up the room of real changes.
+
+**OD-26** concerns only `task` frames, so build 2b.
+
+**When something goes wrong**
+- **A failed or refused question** delays the whole pump: 250 ms, doubling to 5 s. No cursor moves and no mark is lost.
+- **A refused send, or an answer that does not count for a socket,** delays only that socket, by the same steps. The delay ends with a successful send, or with a flush in which nothing was refused.
+- **A refused `reload`** changes neither cursor, count nor rest. The socket tries again after its own delay.
+- **A refused kind** is remembered on the attachment and not asked for again on that connection. Any change of rights closes the connection, so this cannot hide a new right.
+
+**Marks that are dropped,** so that nothing asks for ever: of a kind this socket was refused; of an agent whose run the Organization does not admit, only for sockets that were granted agents in that same call; of a gone agent, or one without an active run here. After an eviction all marks are lost. The next renewal run finds waiting Events by the cursors; an agent comes back with its next heartbeat.
+
+**Measured** on this Mac (M3), Channel and Organization in one process (`2a-measure-pump.log`, made with `2a-measure-pump.test.ts`). A local time proves nothing about production.
+
+| One flush | Time | Rows read in the Channel |
+|---|---|---|
+| One new Event, one socket, 1,024 agents in the Channel's table | 2 to 5 ms | 1,151, of them 4 by statements on Events. The rest is mostly one row for each agent that ever registered here (until B4a-6) |
+| Behind 50,000 hidden Events, indexes built | 26 ms | 10,145 |
+| Behind 100,000 hidden Events, index too large | 35 ms | 100,141 |
+| 50 changed agents for 50 sockets, 2,500 frames | 92 ms | 12,705 |
+| 50 changed agents for 250 sockets, 12,500 frames | 415 ms | 63,105 |
+| 90 changed agents for 250 sockets, 22,500 frames | 742 ms | 113,185 |
+
+**The last three rows are not in the plan.** The Channel answers nothing else while it sends. About five rows and 33 µs go into each `agent` frame, because each send reads the revision floor and the agent's run again. 250 open Dashboards with 50 agents changing within the same 250 ms is far beyond today's use. If it ever matters, reading each agent once for a whole answer would save part of it, without touching the checks at the send. The attachment of a Person's socket has 394 bytes in all.
+
+**Tests.** New: `managed-stream-budget.test.ts` (23), `managed-stream-live.test.ts` (81), `managed-stream-backlog.test.ts` (24), `managed-stream-parity.test.ts` (4), and `managed-stream-stage.ts`, the stage they share. It has a real Organization and Channel with real sockets, but the clock stands still from the first socket on, and only the test moves it and runs the flushes. So no test waits, and none depends on an answer within 2 s of real time. `managed-source-inventory.test.ts` scans the pump, and has one new case: the pump sends only through `#sendManaged`. The existing expectations that changed are exactly the rows of section 8 of the plan.
+
+**Mutations** (`mutants.log`, heading "Build 2a", logs `2a-mutant-*.log`): 143 were run, each alone in a scratch copy, beside controls that passed, and all are caught by an assertion of the test that is named for them. 83 are breaks of the plan's 82 mutations for this build: 1 to 6, 8 to 30, 41 to 43, 52, 56 to 62, 70 (twice: for the rule and on a stream), 72 to 76, 78, 83 to 87, 91 to 98, 100 to 102, 105 to 117, 121 to 123 and 125 to 127. The other 60 are for the review points of build 1 and for protections without a mutation in the plan. For 73 to 76, 87, 91, 94 and 97 only the part with U1 and U2 is done; L20 and L21 need Tasks and come in build 2b. Not run here: 7, 71, 77, 99 and 103 (build 2b), 31 to 36, 79, 80 and 128 (done in build 1), and those of the Dashboard (builds 3 and 4).
+
+**Second guards that no test can see alone:** the comparison of an answer with the floor (the plan says why); the comparison of the Workspace and of the link's generation in the pump's `recipient`, because the answer or the lease check already refuses when either differs.
+
+**For later builds**
+- **2b:** `mark()` ignores `task`. The rule and the order of what waits are ready; Tasks go between the first and the later changes in `#marks`, and through `#sendCounted`.
+- **3:** a page must read the list of agents and the Tasks after every connection. An agent that starts again while its old run is active closes every socket, so the page shows its new run only through that read.
+- **Part 4:** the CLI must read the list of agents over HTTP.
+- **B4a-5:** the Hosts page fails on a linked Channel that has a Host.
+- **B4a-6:** until `m1_agent_executions` is pruned, every window reads one row for each agent that ever registered.

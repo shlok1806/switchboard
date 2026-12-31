@@ -18,6 +18,7 @@ import { extendedHistory, HistoryCursors } from "./managed-history-selectors";
 import { managedLibrarian } from "./managed-librarian";
 import { ManagedLocalHistory } from "./managed-local-history";
 import { managedOutcome, OUTCOME_BATCH_SIZE, OUTCOME_TABLES, outcomeAuditId } from "./managed-outcomes";
+import { ManagedPump, type ManagedStreamMessage, type PumpHost, type StreamNotes } from "./managed-pump";
 import { type ConstituentDescriptor, managedQueryResponse, type SharedChecks } from "./managed-query";
 import { managedAgentAttribution } from "./managed-query-attribution";
 import {
@@ -29,8 +30,9 @@ import {
 } from "./managed-query-registry";
 import { appendManagedOutcome, MANAGED_OUTCOME_TTL_MS } from "./managed-retention";
 import { runningAuthors } from "./managed-running-authors";
+import { fits } from "./managed-stream-budget";
 import { managedSummary } from "./managed-summary";
-import { ManagedUpdateSources, managedUpdateReads } from "./managed-update-sources";
+import { ManagedUpdateSources, managedUpdateReads, updateSources } from "./managed-update-sources";
 import { parseSince } from "./mcp/since";
 import { POLICY_INVALIDATION_PATH, policyInvalidation } from "./policy-invalidation-protocol";
 import { commitRegistration, RegistrationEffects, RegistrationRefused } from "./registration-commit";
@@ -595,6 +597,8 @@ export class Channel extends DurableObject<Env> {
   /** Frames from admitted managed sockets (B4a-3): how many each sender may send, and their order. */
   private readonly frameLimits = new FrameLimits();
   private readonly frameQueues = new FrameQueues<WebSocket>((ws, frame) => this.#managedFrame(ws, frame));
+  /** The one sender loop of the live streams of a linked Channel (B4a-4a). An unlinked one never marks anything in it. */
+  private readonly managedPump = new ManagedPump<WebSocket>(this.#pumpHost());
 
   private binding!: {
     version: number;
@@ -1202,6 +1206,7 @@ export class Channel extends DurableObject<Env> {
         continue; // Renewal cannot extend it.
       else if (held.lease.leaseExpiresAt - now <= LEASE_RENEW_AHEAD_MS) due.push({ ws, held });
     }
+    this.managedPump?.wakeIfBehind();
     // Nothing to ask the authority: it cannot fail this run, so a Channel with no lease left stops.
     if (due.length === 0) return this.#scheduleLeaseRenewal();
     const org = this.env.ORGANIZATION.getByName(organizationId);
@@ -1256,6 +1261,7 @@ export class Channel extends DurableObject<Env> {
       managedSubject: undefined,
       managedChannel: undefined,
       managedCapped: undefined,
+      managedStream: undefined,
     });
     try {
       ws.close(4403, "Stream eligibility ended.");
@@ -2975,6 +2981,7 @@ export class Channel extends DurableObject<Env> {
       if (presence !== "live" && presence !== "idle") return managedError(400, "invalid_presence");
       const prepared = await prepare();
       let heartbeatResult: RosterResult | undefined;
+      const before = this.agents.find(agentId)?.presence;
       prepared.commit(() => {
         this.ctx.storage.sql.exec(
           "UPDATE agents SET presence = ?, last_seen_at = ? WHERE id = ?",
@@ -2986,6 +2993,7 @@ export class Channel extends DurableObject<Env> {
         if (!agent) throw new ManagedReadFailure(404);
         heartbeatResult = { ok: true, agent };
       });
+      this.managedPump?.markAgent(agentId, before !== presence);
       await authorityRequest(() => org.touchRegisteredExecution(assoc.executionId, agentId));
       if (!heartbeatResult?.ok) return managedError(400, "resource_denied");
       return releaseRoster(heartbeatResult);
@@ -3363,6 +3371,7 @@ export class Channel extends DurableObject<Env> {
     if (accepted) {
       this.managedHistoryAdapter?.invalidate();
       this.frameQueues?.clearAll();
+      this.managedPump?.clear();
       if (this.binding.state === "linked") {
         // Command text a linked Channel took in is not for the legacy reads an unlink opens again.
         this.recentLocal?.clear();
@@ -3991,6 +4000,8 @@ export class Channel extends DurableObject<Env> {
           id,
           r.executionId,
         );
+        // Its broadcast came before its run was active, when nobody could be shown it.
+        this.managedPump?.markAgent(id, true);
         const execution = completed.value.execution;
         if (!execution) return deny(503);
         const safe = safeAgent(committed.value.agent, {
@@ -5596,10 +5607,10 @@ export class Channel extends DurableObject<Env> {
    * header), never from the query, a header naming someone, or a frame. The Organization decides
    * `channel.subscribe`, and the socket holds the lease it issued, which the alarm renews.
    *
-   * This is eligibility only. Each frame from the socket gets its own decision (`#managedFrame`),
-   * and only the answers to its own frames are sent to it (`#sendManaged`): it gets no backlog or
-   * roster, its Person does not join, and its attachment names no Agent, which would start
-   * Directive delivery.
+   * This is eligibility only. Each frame from the socket gets its own decision (`#managedFrame`), and
+   * so does everything sent to it, at the send (`#sendManaged`): the answers to its own frames, and
+   * what the pump sends (`managedPump`) from the Event after `after` on. It is not sent the roster,
+   * its Person does not join, and its attachment names no Agent, which would start Directive delivery.
    */
   async #admitManagedStream(request: Request, url: URL, repo: string): Promise<Response> {
     const denied = () => managedError(404, "resource_denied");
@@ -5617,8 +5628,8 @@ export class Channel extends DurableObject<Env> {
       !this.env.CHANNEL.idFromName(repo).equals(this.ctx.id)
     )
       return denied();
-    // `after` is checked now and used once backlogs open (B4a-4). A credential in the URL, a
-    // named identity and `host` are refused like any other parameter.
+    // `after` alone. A credential in the URL, a named identity and `host` are refused like any other
+    // parameter.
     const query = [...url.searchParams];
     if (
       query.length > 1 ||
@@ -5696,11 +5707,15 @@ export class Channel extends DurableObject<Env> {
       server,
       this.socketTags(agent === null ? [person] : [person, agentTag(agent.id)], generation),
     );
+    const newest = this.#newestEvent();
+    const [after] = query.map(([, value]) => Math.min(Number(value), newest));
     server.serializeAttachment({
       managedLease: lease,
       managedSubject: subject,
       managedChannel: repo,
+      managedStream: { after: after ?? newest },
     } satisfies SocketNotes);
+    if (after !== undefined && after < newest) this.managedPump?.wake();
     let scheduled = true;
     try {
       // Only ever sooner: new sockets must not put off a renewal the others are waiting for.
@@ -6165,11 +6180,125 @@ export class Channel extends DurableObject<Env> {
     until: number,
     answers: readonly (HookCaptureReply | ProxyCaptureReply)[],
   ): void {
-    const recipient = () => {
-      const now = this.#socketExecution(ws);
-      return now !== null && sameSender(sender, now);
+    for (const answer of answers)
+      if (!this.#sendManaged(ws, answer, until, () => this.#stillSender(ws, sender))) return;
+  }
+
+  /** Whether the socket is still that execution's, whose run is active here, over the same link. */
+  #stillSender(ws: WebSocket, sender: FrameSender): boolean {
+    const now = this.#socketExecution(ws);
+    return now !== null && sameSender(sender, now);
+  }
+
+  /** The highest stored `seq`, or 0. */
+  #newestEvent(): number {
+    return this.ctx.storage.sql.exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM events").one().seq ?? 0;
+  }
+
+  /**
+   * What the pump reads, asks and sends with. It learns of a socket only here. `recipient` gives what
+   * `#sendManaged` asks at every send: whether the socket is open and still belongs to whom it
+   * belonged to when the Organization was asked. It must not look at the lease (`#sendManaged`).
+   */
+  #pumpHost(): PumpHost<WebSocket> {
+    const isOpen = (ws: WebSocket) => ws.readyState === WebSocket.READY_STATE_OPEN;
+    return {
+      now: () => Date.now(),
+      later: (ms, work) => {
+        const timer = setTimeout(() => void work(), ms);
+        return () => clearTimeout(timer);
+      },
+      workspace: () => (this.binding.state === "linked" ? this.binding.workspace : null),
+      sockets: () => this.ctx.getWebSockets().filter((ws) => isOpen(ws) && heldLease(ws) !== undefined),
+      held: (ws, now) => {
+        const held = heldLease(ws);
+        const { workspace } = this.binding;
+        if (!held || !workspace || !isOpen(ws)) return null;
+        const floor = new LocalMutationPermits(this.ctx.storage.sql).revisionFloor(workspace);
+        return {
+          subject: held.subject,
+          channel: held.channel,
+          revision: held.lease.policyRevision,
+          current: streamLeaseCurrent(held.lease, this.binding, floor, now),
+        };
+      },
+      recipient: (ws) => {
+        const subject = heldLease(ws)?.subject;
+        if (subject?.kind === "execution") {
+          const asked = this.#socketExecution(ws);
+          return asked && (() => isOpen(ws) && this.#stillSender(ws, asked));
+        }
+        if (!subject) return null;
+        const { workspace, operation, generation } = this.binding;
+        const same = JSON.stringify(subject);
+        return () =>
+          isOpen(ws) &&
+          this.binding.operation === operation &&
+          this.binding.workspace === workspace &&
+          this.binding.generation === generation &&
+          JSON.stringify(heldLease(ws)?.subject) === same;
+      },
+      notes: (ws) => notes(ws).managedStream,
+      note: (ws, managedStream) => note(ws, { managedStream }),
+      newest: () => this.#newestEvent(),
+      events: (after) => {
+        const read = managedEventWindow<EventRow>({
+          sql: this.ctx.storage.sql,
+          indexes: this.historyIndexes,
+          workspace: this.binding.workspace ?? "",
+          forward: true,
+          start: after,
+          page: PUMP_PAGE,
+          wakes: false,
+          // Sockets share a window, and who was refused for one of them must not hide a row from another.
+          refusedAuthors: () => [],
+          refusedAgents: () => [],
+        });
+        return (position, limit) => {
+          const { rows, nextInternal, exhausted } = read(position, limit);
+          return { events: rows.map(({ value }) => rowToEvent(value as EventRow)), next: nextInternal, exhausted };
+        };
+      },
+      stamps: (events) => updateSources(this.ctx.storage.sql, events),
+      run: (id) => {
+        const association = this.managedAssociation(id);
+        return association?.active === 1 ? association.executionId : undefined;
+      },
+      agent: (id) => this.agents.find(id),
+      ask: async ({ channel, ...question }) => {
+        const { workspace, generation } = this.binding;
+        const organizationId = workspace ? workspaceParent(workspace) : null;
+        if (!workspace || !organizationId) return null;
+        const org = this.env.ORGANIZATION.getByName(organizationId);
+        const answer = await authorityRequest(
+          async () =>
+            await org.authorizeStreamFlush({
+              ...question,
+              generation,
+              requestId: crypto.randomUUID(),
+              resource: {
+                kind: "workspace",
+                organizationId,
+                id: workspace,
+                channel,
+                targetId: "stream",
+                operation: "stream.flush",
+              },
+            }),
+        );
+        return answer.ok ? { revision: answer.policyRevision, value: answer.value } : null;
+      },
+      observe: (workspace, revision) => {
+        // The floor has one row: an answer about another Workspace must not replace it.
+        if (this.binding.workspace !== workspace) return false;
+        const permits = new LocalMutationPermits(this.ctx.storage.sql);
+        if (revision < permits.revisionFloor(workspace)) return false;
+        permits.observeRevision(workspace, revision);
+        return true;
+      },
+      fits,
+      send: (ws, message, until, recipient) => this.#sendManaged(ws, message, until, recipient),
     };
-    for (const answer of answers) if (!this.#sendManaged(ws, answer, until, recipient)) return;
   }
 
   /**
@@ -6628,6 +6757,10 @@ export class Channel extends DurableObject<Env> {
       this.registrationEffects.defer(() => this.broadcast(message));
       return;
     }
+    if (this.binding.state === "linked") {
+      this.managedPump?.mark(message);
+      return;
+    }
     for (const ws of this.ctx.getWebSockets()) {
       const tags = this.ctx.getTags(ws);
       if ((tags.find((tag) => tag.startsWith("binding:")) ?? "binding:0") !== `binding:${this.binding.generation}`)
@@ -6657,6 +6790,9 @@ const AGENT_TABLES = [
  * entries. An Agent with more is pruned on a later pass.
  */
 const PRUNE_ROWS = 50;
+
+/** How many stored Events the pump wants in one window of the history. */
+const PUMP_PAGE = 1000;
 
 /** How many Local Events the Channel remembers by ID (`recentLocal`). */
 const RECENT_LOCAL_EVENTS = 5000;
@@ -6721,6 +6857,8 @@ interface SocketNotes {
   managedLease?: StreamLease;
   managedSubject?: LeaseSubject;
   managedChannel?: string;
+  /** How far the pump has come with this socket, and what it was refused. */
+  managedStream?: StreamNotes;
   /** The deadline of a held lease the authority would not extend: reclaimed then, not renewed. */
   managedCapped?: number;
 }
@@ -6813,6 +6951,7 @@ function send(
   ws: WebSocket,
   message:
     | StreamMessage
+    | ManagedStreamMessage
     | HookCaptureReply
     | ProxyCaptureReply
     | DeliveryMessage

@@ -16,6 +16,7 @@ import index from "../src/index.ts?raw";
 import librarian_api from "../src/librarian-api.ts?raw";
 import { INBOUND_FRAMES } from "../src/managed-frames";
 import managed_frames from "../src/managed-frames.ts?raw";
+import managed_pump from "../src/managed-pump.ts?raw";
 import brief from "../src/mcp/brief.ts?raw";
 import costs from "../src/mcp/costs.ts?raw";
 import github from "../src/mcp/github.ts?raw";
@@ -64,6 +65,7 @@ function discover() {
     tasks_source,
     branches_source,
     managed_frames,
+    managed_pump,
   ])
     for (const match of source.matchAll(/\btype\s*(?:!==|===|:)\s*["']([^"']+)["']/g)) found.add(`frame:${match[1]}`);
   for (const source of [tools, brief, github, costs])
@@ -103,6 +105,10 @@ describe("source-discovered managed entry-point inventory", () => {
         callers.push(method);
     }
     expect(callers.sort()).toEqual(["#sendManaged", "send"]);
+  });
+  it("lets the pump of the live streams send only through its host, which is the managed fence", () => {
+    expect(managed_pump.match(/(?<![\w.#])[\w.]*\bsend\(/g)).toEqual(["send(", "this.host.send("]);
+    expect(channel).toMatch(/^ {6}send: \(ws, message, until, recipient\) => this\.#sendManaged\(/m);
   });
   it("discovers additions to the actual MCP tool dispatch list", () => {
     const exported = /export const TOOLS[^=]*=\s*\[([^\]]+)\]/.exec(tools)?.[1];

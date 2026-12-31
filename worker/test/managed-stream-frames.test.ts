@@ -106,6 +106,7 @@ describe("an agent's hook", () => {
         "heard",
         "managedChannel",
         "managedLease",
+        "managedStream",
         "managedSubject",
       ]);
     });
