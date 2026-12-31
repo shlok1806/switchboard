@@ -13,7 +13,7 @@ stands so that a new session can continue. Git and the logs win over this file w
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-128 |
+| Next commit number | M1-P3-129 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/` |
 | Attempts | none on 3B's builds |
 | Waiting for Pranay | Nothing |
@@ -162,3 +162,6 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
   In the tests of build 2a, `watched` now counts Tasks in its total and checks `task` frames as strictly as `agent` frames; `said` prints a Task as `#7`. No assertion was removed.
 - **New load, for the final review** (STATUS, open decision 2): one Issue of 65,528 characters full of the shortest Steps makes a live frame of 392 KB for every open socket, at most one in 10 s for each. Whoever can write Issues in the repo can cause it, and very large Tasks delay the ones behind them by 10 s each. OD-29 accepts the delay for mass changes and the one large Task; no limit on Steps was added, because that would be a new decision.
 - **For build 3, from build 2b:** a page must read the Tasks after every connection: a deletion gives no frame, and an eviction loses the marks. **For slice 5c:** the `task` frame is one value for all recipients; a login that only some may see needs a value for each.
+- **3B, build 2b: GATE PASSED** on `24a5861` (`~/code/m1-logs/b4a-4a-3b/gate-1231-160848-24a5861-54386`: worker 3,014 and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 files, 0 differ).
+  **Correction of my own reason in that gate's record:** for `managed-stream-live.test.ts` I cited "Line 101 of the approved plan's build table". I had not looked the number up, and it is wrong. The passage is the row "2b. Tasks" of the table in section 10 of `B4A4A_3B_PLAN.md`, line 971: "the Task parts of L22 and L23".
+  The rest of the reason holds. The file was written in this slice, so the rule asks what it checked before and now, not for an owner's sentence. **For later gates: look every cited line up before the run.**
