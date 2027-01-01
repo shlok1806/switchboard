@@ -9,12 +9,12 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | 4b, the Claims of agents that end normally. B4a-4a part 3 is complete |
-| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: its plan is approved, no builder has started |
+| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: its builder is at work from M1-P3-144 |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
-| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-138. Slice 4b: M1-P3-143. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-144 |
-| Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 3c: ~/code/m1-logs/host-ids/ |
+| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-138. Slice 4b: M1-P3-144. Each build starts from the last commit of the one before |
+| Next commit number | M1-P3-145 |
+| Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 4b: ~/code/m1-logs/ended-claims/, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
 | Waiting for Pranay | Question 17 (silent failed resumes), blocks nothing |
 | Limit for this session | Pranay's goal of 2026-12-29 (OD-22, OD-25, OD-30): build and push Update visibility (done), slice 3b (done), B4a-4a part 3 and slice 4b, each with GATE PASSED, the D5 result and VERDICT: GO shown; or stop with a question; or 60 turns. Do not build part 4; planning it is allowed |
