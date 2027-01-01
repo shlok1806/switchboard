@@ -481,7 +481,7 @@ export function AgentsPage({ org }: { org: string }) {
         }}
       >
         {confirm?.status === "revoked"
-          ? "Its grants stop working everywhere and it can never be enabled again. Running executions are refused at their next request."
+          ? "Its grants stop working everywhere and it can never be enabled again. Running executions are refused at their next request. All its Updates then disappear for everyone, in every Workspace. A GitHub comment that already quotes one keeps the quote until that comment is next edited."
           : confirm?.status === "disabled"
             ? "Its grants stop working until it is enabled again. Running executions are refused at their next request."
             : "Its grants work again, within today's ceilings."}

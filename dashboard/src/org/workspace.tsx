@@ -4,15 +4,17 @@
  * Worker's own computation (`GET /workspaces/:id/roster`); the grant editor offers exactly
  * the set the Worker says you may grant, so it never offers a change it would refuse.
  */
+import { channelKey } from "@shared/index";
 import type { WorkspaceRole } from "@shared/m1";
-import { type FormEvent, useCallback, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { PageHead } from "@/components/shell/page-head";
 import { Section } from "@/components/shell/section";
 import { EmptyState, ErrorPage } from "@/components/shell/states";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { rememberWorkspace } from "@/data/linked";
 import { orgHref } from "@/org/router";
-import { OrgError, type Profiles, type RosterAgent } from "@/org/source";
+import { OrgError, type Profiles, type Roster, type RosterAgent } from "@/org/source";
 import {
   ActionList,
   actionLabel,
@@ -35,6 +37,26 @@ import {
 
 const WORKSPACE_ROLES: WorkspaceRole[] = ["manager", "contributor", "viewer"];
 const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The Channel's name: a link to it only for a reader who may read it (OD-37). Anyone else, such as
+ * an Organization admin outside the Workspace, would land on a 404 and a sign-in screen that
+ * replaces their session, so they see the plain name. The link changes no access.
+ */
+function ChannelName({ roster, channel }: { roster: Roster; channel: string }) {
+  const repo = roster.you.actions.includes("channel.history.read") ? channelKey(channel) : null;
+  const { id } = roster.workspace;
+  // The Channel's page names Persons by this Workspace's roster; knowing which one saves it a search.
+  useEffect(() => {
+    if (repo !== null) rememberWorkspace(repo, id);
+  }, [repo, id]);
+  if (repo === null) return channel;
+  return (
+    <a className="text-ink underline" href={`/${repo}`}>
+      {channel}
+    </a>
+  );
+}
 
 export function WorkspacePage({ org, workspace }: { org: string; workspace: string }) {
   const source = useOrgSource();
@@ -87,7 +109,13 @@ export function WorkspacePage({ org, workspace }: { org: string; workspace: stri
         <PageHead
           title={roster.workspace.name}
           facts={[
-            roster.workspace.channel ? `GitHub Channel ${roster.workspace.channel}` : "No GitHub repo",
+            roster.workspace.channel ? (
+              <>
+                GitHub Channel <ChannelName roster={roster} channel={roster.workspace.channel} />
+              </>
+            ) : (
+              "No GitHub repo"
+            ),
             roster.workspace.status !== "active" && roster.workspace.status,
             `policy revision ${roster.policyRevision}`,
           ]}

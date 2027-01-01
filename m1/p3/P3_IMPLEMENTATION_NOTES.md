@@ -3590,6 +3590,40 @@ A refusal counts only if the same connection was live from the question to the a
 - `rememberWorkspace(repo, workspaceId)` in `linked.ts` stores the ID for the link of OD-37. It expects the repo as the Channel's page has it: `channelKey`.
 - The gone page links to `/#/org`.
 
+#### Build 4: the link, the dialog and the local demo
+
+**The link (OD-37).** On the Workspace page the Channel's name is a link only if `you.actions` contains `channel.history.read` and `channelKey` accepts the name. Everyone else sees the plain name, as before, and nothing is stored: also an Organization admin outside the Workspace. The link goes to `/<channelKey>`, and the Workspace's ID is stored for this tab under that same key, so the Channel's page finds its names without a search, however the repo is spelled.
+- **The link can lead to a 404 while a link of the repo is not finished.** The Organization names the Channel on the Workspace before the Channel confirms, and refuses everybody until then; an unlink that stopped half way is the mirror of it. The page does not ask about that (read in `organization.ts`, phases `prepared` and `committed`, not run). Trying the link or unlink again ends it.
+- The link gives no right. The Channel's page asks `decide()` as it does for a typed address.
+- In mock mode (`?mock=1`) the link leads out of it, to the real address.
+
+**The dialog** before an agent is revoked for good now says what becomes of its Updates and of a quote on GitHub. The one for "Disable" does not, because disabling hides nothing.
+
+**The demo.** `npm run linked-demo` in `worker/` (`scripts/linked-demo.ts`) shows a linked Channel in two browser windows on a Mac; `-- --check` checks the same without a browser. The stand-in for GitHub and Jev and the Worker listen on 127.0.0.1 only.
+
+*How it keeps real secrets out* (wrangler 4.143.1, `wrangler-dist/cli.js`):
+- wrangler opens the file with a developer's secrets only without an `--env-file` (`:185833`). It always gets one, which is empty.
+- Every setting goes in as `--var`, which wins over any file (`:186029`). The secrets are made in memory for each run.
+- wrangler's environment is built from nothing: four names of the shell, the rest constants.
+- **The plan's stop rule needed one more switch.** With any `--env-file`, wrangler itself prints "Using secrets defined in" for that file and for its environment (`:185776`). So the demo would always have stopped. It sets `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false`: then wrangler takes nothing from either, the line is never expected, and any such line stops the demo.
+
+*Other constants it needed, all found by running it:*
+- `WRANGLER_HIDE_BANNER=true` and `CLOUDFLARE_CF_FETCH_ENABLED=false`. Without them wrangler asks npm for a newer version and Cloudflare where the Mac is, and keeps the answer in `node_modules`.
+- No log of wrangler or npm, because it would hold the `--var` values. npm gets a log folder of its own: with a limit of 0 it empties the folder it is given.
+- `TMPDIR` is a folder inside the demo's own, because wrangler leaves folders there.
+- `node --import tsx` instead of `tsx`. The `tsx` command kills its script if it is busy for 60 ms after a Ctrl-C, and the folder would stay.
+
+*Limits:*
+- While it runs, its throwaway secrets can be seen in this Mac's process list, as `--var` values.
+- After `kill -9` of the script itself its folder stays. The dev command ends by itself when its parent is gone.
+- It builds the Dashboard (`dashboard/dist`, `worker/site`), so it must not run beside tests or the screenshots.
+- Cookies of `localhost` are shared by all ports: signing in here replaces the session of another local Worker in the same browser.
+- A `TMPDIR` longer than about 60 characters stops it: macOS cuts the path of a socket that `tsx` makes there.
+
+**Tests.** Six new cases in `dashboard/test/org.test.tsx`. The demo has no automatic test: the gate type-checks and lints it with the Worker. Its promises were checked once by a driver outside the repo, and its steps were walked in a headless browser (`~/code/m1-logs/b4a-4a-3b/build4/`).
+
+**Mutations** (`mutants.log`, heading "Build 4", logs `4-mutant-*.log`): 27 were run, each alone in a scratch copy, beside a control that passed: the plan's 67, nine more for the link and the dialog, caught by an assertion of the named test, and 17 for the demo, caught by its driver. Two cases of the dialog failed at first by a query and not by an assertion; they compare the whole text now. One run also found a real fault in the demo, the `tsx` command above. Three more belong to L2 to L4, and are caught too.
+
 ### The Host's Agent IDs
 
 Plan: `m1/p3/HOST_IDS_PLAN.md` (OD-40 to OD-43). Part 1 is the CLI's Host, part 2 one menu entry of the Dashboard. No Worker code, route, frame or policy changed.
@@ -3648,10 +3682,10 @@ Plan: `m1/p3/HOST_IDS_PLAN.md` (OD-40 to OD-43). Part 1 is the CLI's Host, part 
 
 **Not shown:** that a clash of IDs caused the failed gate of build 3. `e2e.test.ts` is frozen, so no automatic test runs a clash against the real Worker. Hosts on linked Channels are B4a-5's.
 
-**Review, gate and close of build 3 and slice 3c,** together. Gate passed on `a50b1e0`: worker 3,014 passed and 2 skipped, CLI 744, Dashboard 351, 253 screenshots, D5 137 frozen files with 0 differences. Mutations: 116 of 116 for build 3, 40 of 40 for slice 3c. Independent security review of `32372f7..f9594fb`: **GO**, no bypass, no leak, no weakened test. Four low findings, all confirmed by reading, none fixed in this push:
+**Review, gate and close of build 3 and slice 3c,** together. Gate passed on `a50b1e0`: worker 3,014 passed and 2 skipped, CLI 744, Dashboard 351, 253 screenshots, D5 137 frozen files with 0 differences. Mutations: 116 of 116 for build 3, 40 of 40 for slice 3c. Independent security review of `32372f7..f9594fb`: **GO**, no bypass, no leak, no weakened test. Four low findings, all confirmed by reading, none fixed in that push. L2, L3 and L4 are fixed since, beside build 4:
 - **L1, older:** after access ends, the browser's `localStorage` still holds the last picked Agents (`switchboard.recentAgents`), the Canvas layout (`switchboard.canvas.<repo>`) and the seen interrupts (`switchboard.activity.seen:<channel>`). They hold Agent IDs, which contain a login that the reader saw while they had access. So the page drops everything it shows, but not everything the browser keeps.
-- **L2:** the case "are never asked for by the page of a linked Channel itself" would pass without this slice too. It guards against a later mistake only; the two cases beside it prove OD-41.
-- **L3:** the second half of test 24 runs a new session with `SWITCHBOARD_HOST` alone, not a real `--resume`. That a resume keeps its exit codes follows from `run.ts:220`, which reads only the two variables.
-- **L4, older:** a damaged sign-in file can put a few of its characters into the Host's log, because Node quotes the text near a JSON error. Nothing of it reaches the Channel.
+- **L2:** the case "are never asked for by the page of a linked Channel itself" would pass without this slice too. It guards against a later mistake only; the two cases beside it prove OD-41. **Fixed:** a comment at the case says so now.
+- **L3:** the second half of test 24 runs a new session with `SWITCHBOARD_HOST` alone, not a real `--resume`. That a resume keeps its exit codes follows from `run.ts:220`, which reads only the two variables. **Fixed:** the case is named for what it is, and a new one runs a real `--resume`. It also passes on the CLI of `e0ab18b`, from before the slice.
+- **L4, older:** a damaged sign-in file can put a few of its characters into the Host's log, because Node quotes the text near a JSON error. Nothing of it reaches the Channel. **Fixed:** `readConfig` gives one fixed sentence, for every run. The exit codes are the same (`cli/test/config.test.ts`).
 
 The page that a reader sees when access ends is its own page ("You no longer have access to this Channel, or your sign-in has ended"), the same after a removal and after an unlink. Somebody who never had access gets the sign-in screen instead.

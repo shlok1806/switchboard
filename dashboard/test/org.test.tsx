@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockOrgSource } from "@/org/mock";
 import { OrgApp } from "@/org/OrgApp";
 import { orgHref, parseOrg } from "@/org/router";
-import { HttpOrgSource, OrgError } from "@/org/source";
+import { HttpOrgSource, OrgError, type Roster } from "@/org/source";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const OPS = `${A}:ops`;
@@ -23,6 +23,7 @@ function open(hash: string, source = new MockOrgSource()) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  sessionStorage.clear();
   window.location.hash = "";
 });
 
@@ -108,6 +109,66 @@ describe("the Workspace page", () => {
   });
 });
 
+// O1 (B4a-4a part 3, build 4): the Channel's name is a link only for who may read the Channel (OD-37).
+describe("the Channel's name on the Workspace page", () => {
+  const WEB = `${A}:web`;
+
+  /** Opens the Workspace bound to `org-a/website` as Alice, with `change` made to what the Worker answers. */
+  async function openWebsite(change: (roster: Roster) => void = () => {}, source = new MockOrgSource()) {
+    const roster = source.roster.bind(source);
+    vi.spyOn(source, "roster").mockImplementation(async (id) => {
+      const answer = structuredClone(await roster(id));
+      change(answer.roster);
+      return answer;
+    });
+    open(`#/org/${A}/w/${encodeURIComponent(WEB)}`, source);
+    await screen.findByRole("heading", { name: "Website" });
+    return source;
+  }
+  const facts = () => screen.getByRole("heading", { name: "Website" }).parentElement?.querySelector("p")?.textContent;
+
+  it("is a link for a reader of the Channel, and keeps which Workspace it belongs to under the Channel's own key", async () => {
+    await openWebsite((roster) => {
+      roster.workspace.channel = "Org-A/Website";
+    });
+    expect(screen.getByRole("link", { name: "Org-A/Website" }).getAttribute("href")).toBe("/org-a/website");
+    expect(facts()).toMatch(/^GitHub Channel Org-A\/Website · policy revision \d+$/);
+    expect({ ...sessionStorage }).toEqual({ "switchboard.workspace:org-a/website": WEB });
+  });
+
+  const expectPlain = (name: string) => {
+    expect(screen.queryByRole("link", { name })).toBeNull();
+    expect(facts()).toMatch(/^GitHub Channel \S+ · policy revision \d+$/);
+    expect(facts()).toContain(`GitHub Channel ${name} ·`);
+    expect({ ...sessionStorage }).toEqual({});
+  };
+
+  it("is plain text for an Organization admin outside the Workspace", async () => {
+    const source = new MockOrgSource();
+    await source.revokeWorkspaceMember(WEB, "p-alice", (await source.organization(A)).policyRevision);
+    await openWebsite(undefined, source);
+    const { roster } = await source.roster(WEB);
+    expect(roster.you).toMatchObject({ organizationRole: "admin", actions: [] });
+    expectPlain("org-a/website");
+  });
+
+  it("is plain text without channel.history.read, whatever else the reader may do", async () => {
+    await openWebsite((roster) => {
+      roster.you.actions = roster.you.actions.filter((action) => action !== "channel.history.read");
+      expect(roster.you.actions).toContain("workspace.manage");
+    });
+    expectPlain("org-a/website");
+  });
+
+  it("is plain text when it is not the name of a Channel", async () => {
+    await openWebsite((roster) => {
+      roster.workspace.channel = "org-a/..";
+      expect(roster.you.actions).toContain("channel.history.read");
+    });
+    expectPlain("org-a/..");
+  });
+});
+
 describe("revocation and constraints, as the Worker decides them", () => {
   it("offers a contributor no Revoke on runs of an agent they do not manage", async () => {
     open(`#/org/${A}/w/${encodeURIComponent(OPS)}`, new MockOrgSource("bob"));
@@ -128,6 +189,33 @@ describe("revocation and constraints, as the Worker decides them", () => {
     expect(put.mock.calls[0]?.[5]).toEqual({ actions: ["task.read"] });
     const { roster } = await source.roster(`${A}:fin`);
     expect(roster.agents?.find((a) => a.principal.displayName === "ledger-reviewer")?.effective).toEqual(["task.read"]);
+  });
+});
+
+// O2 (B4a-4a part 3, build 4): OD-11 hides what an agent wrote once it is revoked for good.
+describe("the dialog before an agent is revoked for good", () => {
+  const TODAY = "Its grants stop working everywhere and it can never be enabled again. Running executions are refused at their next request.";
+  const UPDATES = "All its Updates then disappear for everyone, in every Workspace.";
+  const QUOTE = "A GitHub comment that already quotes one keeps the quote until that comment is next edited.";
+
+  async function ask(verb: string) {
+    open(`#/org/${A}/agents`);
+    const row = (await screen.findByText("ops-helper")).closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: verb }));
+    return screen.findByRole("dialog");
+  }
+
+  it("says that its Updates disappear, and what becomes of a quote on GitHub", async () => {
+    const dialog = await ask("Revoke");
+    expect(within(dialog).getByRole("button", { name: "Revoke for good" })).toBeTruthy();
+    expect(dialog.querySelector("[data-slot=dialog-description]")?.textContent).toBe(`${TODAY} ${UPDATES} ${QUOTE}`);
+  });
+
+  it("says neither when the agent is only disabled, which hides nothing", async () => {
+    const dialog = await ask("Disable");
+    expect(dialog.textContent).toContain("Its grants stop working until it is enabled again.");
+    expect(dialog.textContent).not.toContain("Updates");
+    expect(dialog.textContent).not.toContain("GitHub comment");
   });
 });
 
