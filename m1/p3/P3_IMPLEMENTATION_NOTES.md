@@ -3624,6 +3624,11 @@ A refusal counts only if the same connection was live from the question to the a
 
 **Mutations** (`mutants.log`, heading "Build 4", logs `4-mutant-*.log`): 27 were run, each alone in a scratch copy, beside a control that passed: the plan's 67, nine more for the link and the dialog, caught by an assertion of the named test, and 17 for the demo, caught by its driver. Two cases of the dialog failed at first by a query and not by an assertion; they compare the whole text now. One run also found a real fault in the demo, the `tsx` command above. Three more belong to L2 to L4, and are caught too.
 
+**Review, gate and close of build 4** and of the fixes of L2 to L4. Gate passed on `4955983`: worker 3,014 passed and 2 skipped, CLI 747, Dashboard 357, 253 screenshots, D5 137 frozen files with 0 differences. A run before it on the same commit had the same results and failed only because the overseer gave no reason for the changed `worker/package.json`. Independent security review of `00f80f6..6e1ce11`: **GO**, no bypass, no leak, no weakened test. Three low findings, all confirmed by reading, none fixed:
+- **The demo's first run can use the internet:** if `dashboard/node_modules` is missing, the build runs `npm ci` there (`scripts/build-site.ts:28`), with the user's own npm settings. Nothing typed into the demo and none of its secrets leave the Mac.
+- **The fixed sentence for a damaged sign-in file covers invalid JSON only.** A file that holds just `null` gives Node's own TypeError, and one with missing fields the older sentence, which names the file's path. Neither quotes the file's content.
+- **What the demo leaves:** `dashboard/dist` and `worker/site`, rebuilt, and the cache folders `tsx-*` and `node-compile-cache` in the Mac's temporary folder. No secret was found in them.
+
 ### The Host's Agent IDs
 
 Plan: `m1/p3/HOST_IDS_PLAN.md` (OD-40 to OD-43). Part 1 is the CLI's Host, part 2 one menu entry of the Dashboard. No Worker code, route, frame or policy changed.
