@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Build 3 is committed (M1-P3-130), its gate failed once. Slice 3c (OD-40 to OD-43): built and committed (M1-P3-133, M1-P3-134). Now the gate b4a-4a-3b, one review from 32372f7 to HEAD, records, push. Then build 4 |
+| Step | Build 3 is committed (M1-P3-130), its gate failed once. Slice 3c (OD-40 to OD-43): built and committed (M1-P3-133, M1-P3-134). GATE PASSED on a50b1e0. Now one review from 32372f7 to HEAD, records, push. Then build 4 |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-136 |
+| Next commit number | M1-P3-137 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
 | Waiting for Pranay | Nothing |
@@ -211,3 +211,5 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **For the review:** have the reviewer read the end of `runCli`, where code 87 reads `sawSessionStart` after the drain. No test covers that order.
 - **Seen, not fixed, in the notes:** a start that arrives while the Host closes still starts a wrapper.
 - **Gate `b4a-4a-3b` runs next on the new code,** without `--cause`, because the code changed. If the group "switchboard host" fails again, it is attempt 2 of "CLI e2e, switchboard run exited (1)", and its sentence now names a group of causes.
+- **GATE PASSED on `a50b1e0`** (2027-01-02, `~/code/m1-logs/b4a-4a-3b/gate-0102-030437-a50b1e0-35667`): worker 3,014 passed and 2 skipped, CLI 744, Dashboard 351, 253 screenshots, D5 137 frozen files, 0 differ. The group "switchboard host" passed. That does not show what made it fail on `438e52b`: the cause stays unproven, attempts stay at 1.
+- **Security review** of `32372f7..HEAD` (build 3 and slice 3c together) runs next.
