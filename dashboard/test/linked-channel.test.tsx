@@ -1634,6 +1634,61 @@ describe("Take over on a linked Channel", () => {
   });
 });
 
+/** What the "More actions" menu offers on the reader's own agent's page. */
+async function menuOf(store: ChannelStore, id: AgentId) {
+  page(store, <AgentDetail id={id} />);
+  await pass(0);
+  fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), { key: "Enter" });
+  await pass(0);
+  return screen.getAllByRole("menuitem").map((item) => item.textContent);
+}
+const proxyModes = () => channel.asked(/proxy-mode/);
+
+describe("raw turns", () => {
+  it("are not offered on the reader's own agent of a linked Channel, with names and before they load", async () => {
+    const named = await open();
+    expect(named.get().myLogin).toBe("alice-dev");
+    expect(await menuOf(named, MINE)).toEqual(["Make it a lead", "Rename"]);
+    cleanup();
+
+    const release = channel.hold(/roster/);
+    const nameless = new ChannelStore(await joined());
+    stops.push(nameless.start());
+    nameless.start = () => () => {};
+    await pass(1500);
+    expect(nameless.get()).toMatchObject({ status: "ready", myLogin: null });
+    expect(await menuOf(nameless, MINE)).toEqual(["Make it a lead", "Rename"]);
+    await release();
+  });
+
+  it("are never asked for by the page of a linked Channel itself", async () => {
+    const store = await open();
+    await menuOf(store, MINE);
+    await refreshAll();
+    await pass(60_000);
+    expect(proxyModes()).toEqual([]);
+  });
+
+  it("are offered as before on a Channel that is not linked, and send the same request", async () => {
+    channel.person = { name: "alice-dev", timeZone: "Europe/Lisbon", joinedAt: AT };
+    for (const [mode, label, wanted] of [
+      ["digest", "Share raw turns", "raw"],
+      ["raw", "Share digests only", "digest"],
+    ]) {
+      channel.agents = [{ ...agentOf(MINE, ALICE), person: "alice-dev", proxyMode: mode }];
+      channel.requests = [];
+      const store = await open();
+      expect(await menuOf(store, MINE)).toEqual(["Make it a lead", label, "Rename"]);
+      await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: label })));
+      await pass(0);
+      expect(channel.requests.filter((r) => /proxy-mode/.test(r.path))).toEqual([
+        { method: "POST", path: `/api/agents/${encodeURIComponent(MINE)}/proxy-mode`, body: { mode: wanted } },
+      ]);
+      cleanup();
+    }
+  });
+});
+
 describe("a Channel that is not linked", () => {
   it("asks, follows and shows exactly what it did before", async () => {
     const bob = { name: "bob", timeZone: "Asia/Kolkata", joinedAt: AT };

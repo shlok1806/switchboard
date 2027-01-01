@@ -133,7 +133,7 @@ const ACTION_NAME: Record<PersonAction["type"], string> = {
 export class HttpChannelSource implements ChannelSource {
   /** The signed-in Person, their GitHub login, as the Channel answered `join` with. */
   readonly me: string;
-  readonly capabilities = LIVE_CAPABILITIES;
+  readonly capabilities: Capabilities = LIVE_CAPABILITIES;
   readonly isMock = false;
   private readonly base: string;
   /** The stream's socket while it is open: terminal frames go out on it. */
@@ -160,6 +160,8 @@ export class HttpChannelSource implements ChannelSource {
     }
     const linked = new LinkedChannel(this.base, repo, personId, (url) => this.request(url));
     this.me = linked.nameless.me;
+    // It refuses raw turns in every mode, so the choice is not offered there (OD-41).
+    this.capabilities = { ...LIVE_CAPABILITIES, proxyMode: false };
     this.linked = linked;
     this.resync = linked;
     this.watchAccess = (gone) => linked.watchAccess(gone);
