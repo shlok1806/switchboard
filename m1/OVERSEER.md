@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Build 3 and slice 3c are closed and pushed (M1-P3-137): GATE PASSED on a50b1e0, VERDICT GO. Build 4 (the link, the dialog, the local demo) is with its builder |
+| Step | Build 3 and slice 3c are closed and pushed (M1-P3-137): GATE PASSED on a50b1e0, VERDICT GO. Build 4 (the link, the dialog, the local demo) is built and committed. Its gate is next, then a security review from 00f80f6 |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-137. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-139 |
+| Next commit number | M1-P3-142 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
 | Waiting for Pranay | Question 17 (silent failed resumes), blocks nothing |
@@ -217,3 +217,8 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **Goes with build 4, as a commit of its own** (decided alone, no access or scope): L2, the test's name says that it is a guard; L3, one real `--resume` case in test 24; L4, a fixed sentence for an unreadable sign-in file, with a test. L1 (Agent IDs that stay in the browser after access ends) stays a limit in the notes: one of the keys is shared by all Channels, so clearing it would also change Channels that are not linked. It goes into the P3 final review.
 - **Next: build 4,** the last of step 3B: the link on the Workspace page (OD-37), the dialog, and the local demo. It starts from M1-P3-137. Plan: `m1/p3/B4A4A_3B_PLAN.md`.
 - **To ask Pranay, blocks nothing (question 17):** whether the resumes that fail silently after the Agent is registered get a small slice of their own (trust dialog, missing session). ADR 0028 promises a visible failure and a still paused Agent. Recommendation: yes, after slice 4b.
+- **Build 4 is built** (2027-01-02): M1-P3-139 (L2 to L4, without the notes) and M1-P3-140 (the link, the dialog, the demo, and the notes for both). Worker 3,014 passed and 2 skipped, CLI 747, Dashboard 357, 253 screenshots, lint, typecheck and build exit 0 (`4-*.log`). Demo: `--check` 12 of 12, driver 52 checks, walk in headless Chrome 49 checks, none failed (`build4/`). 30 mutations, 30 caught. I read every source and test diff, the whole demo, the pictures 1, 2 and 3, and the logs of mutations 67, o6, o7, f1, f2, d1, d2 and d7: each fails by the broken behaviour.
+- **Rulings for build 4:** the link OD-37 ("only for people who may read the Channel; everyone else sees the plain name, as today. It changes no access"), the dialog OD-11. No existing expectation changed.
+- **To tell Pranay:** the builder's first `--check` run deleted 11 old npm debug logs in `~/.npm/_logs` (npm was told to keep 0 logs while it still used the real folder). They cannot be restored. The demo now gives npm a folder of its own. Nothing else of this Mac was touched, as far as the builder reports.
+- **Decided alone:** the demo's differences from plan section 11 stay (the switch that keeps wrangler from taking settings, more fixed environment values, `node --import tsx`, people of the script sign in by the device flow). They make the demo stricter or make it work, and change no product code. The steps for Pranay are those the script prints.
+- **Next:** gate `b4a-4a-3b` on this commit, then a fresh security review of `00f80f6..HEAD`, records, push, the final report of part 3 with question 17, then slice 4b.
