@@ -132,3 +132,17 @@ Answers of 2026-12-29 to three more questions asked with AskUserQuestion, each w
   registered. This limits OD-34, which was asked about the right to view agents.
 - **OD-39. The wrong 404 at each heartbeat of an agent without the right to view agents is fixed in part 4** ("In part 4"). Part 4 cannot be finished without it; a test must show that such an agent keeps its run over
   several heartbeats and that its end arrives.
+
+Answers of 2027-01-02 to two more questions asked with AskUserQuestion, each with the option Pranay chose:
+
+- **OD-40. Two faults of the CLI's Host are fixed before the gate of the Dashboard step runs again** ("Fix the faults first"), as a small slice with its own plan, tests and review. After it, an Agent ID that is
+  already taken leads to a new one, no running Agent is lost, and a failed start says why. They were told that this is CLI work outside the Package 3 queue, that the Dashboard step waits for it, and that the cause of
+  the failed gate is not shown: the clash of IDs may have caused it, but that is not proven.
+- **OD-41. The entry "Share raw turns" is hidden on linked Channels** ("Hide it when linked"), until the slice that opens raw turns there. A choice that was already made stays stored. Unlinked Channels stay as they are.
+
+Answers of 2027-01-02 to two questions about the plan of OD-40, asked with AskUserQuestion, each with the option Pranay chose:
+
+- **OD-42. A failed start of an Agent on a Host may also name causes on the Host's own computer** ("Yes, fixed sentences"): the folder is not a clone of the Channel's repo, the computer is not signed in to Switchboard, the
+  Agent to continue from could not be read, Claude itself did not start. Fixed sentences without names, paths or terminal text; rare other causes get one general sentence. They were told that everyone on the Channel can read them.
+- **OD-43. A failed resume no longer posts the last line of its terminal to the Channel** ("Fix it in this slice"). The Channel gets a fixed sentence, and the line stays in the Host's log. They were told that people on the
+  Channel then see less detail than today, and that lines already posted stay.
