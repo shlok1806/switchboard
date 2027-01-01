@@ -1661,6 +1661,8 @@ describe("raw turns", () => {
     await release();
   });
 
+  // This passes without the change of OD-41 too: no page ever asked for them by itself. It only
+  // guards against a later mistake. The case above and the one below show OD-41.
   it("are never asked for by the page of a linked Channel itself", async () => {
     const store = await open();
     await menuOf(store, MINE);

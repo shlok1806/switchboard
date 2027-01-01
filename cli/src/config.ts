@@ -43,7 +43,13 @@ export async function readConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   } catch {
     return null;
   }
-  const parsed = JSON.parse(raw) as Partial<Config>;
+  let parsed: Partial<Config>;
+  try {
+    parsed = JSON.parse(raw) as Partial<Config>;
+  } catch {
+    // Node's own message quotes the text near the error, and here that text holds a session.
+    throw new Error("The saved sign-in is not valid JSON. Run `switchboard login --url <channel url>` again.");
+  }
   const { url, repo, session, person } = parsed;
   if (
     typeof url !== "string" ||

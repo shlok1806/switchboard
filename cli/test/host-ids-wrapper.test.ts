@@ -171,11 +171,12 @@ const args = process.argv.slice(2);
 appendFileSync(process.env.STAND_IN_STARTS, JSON.stringify(args) + "\\n");
 if (process.env.STAND_IN_STARTS_SESSION) {
   const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1], "utf8"));
+  const resumed = args.includes("--resume");
   const input = JSON.stringify({
-    session_id: args[args.indexOf("--session-id") + 1],
+    session_id: args[args.indexOf(resumed ? "--resume" : "--session-id") + 1],
     cwd: process.cwd(),
     hook_event_name: "SessionStart",
-    source: "startup",
+    source: resumed ? "resume" : "startup",
   });
   spawnSync("/bin/sh", ["-c", settings.hooks.SessionStart[0].hooks[0].command], { input });
 }
@@ -245,11 +246,11 @@ class Machine {
       .map((line) => JSON.parse(line) as string[]);
   }
 
-  /** Runs the wrapper to its end, and answers with its exit code. */
-  async run(extra: Record<string, string>): Promise<number | null> {
+  /** Runs the wrapper to its end, with a new session or a saved one, and answers with its exit code. */
+  async run(extra: Record<string, string>, session: "--session-id" | "--resume"): Promise<number | null> {
     const child = spawn(
       process.execPath,
-      [CLI, "run", "claude", "--session-id", SESSION, "--permission-mode", "dontAsk", ...this.args],
+      [CLI, "run", "claude", session, SESSION, "--permission-mode", "dontAsk", ...this.args],
       { cwd: this.cwd, env: { ...this.env, ...extra }, stdio: ["pipe", "ignore", "ignore"] },
     );
     return new Promise((resolve) => child.on("exit", resolve));
@@ -294,6 +295,8 @@ interface Case {
   starts?: true;
   /** It comes only to a run that names its Host. */
   needsHost?: true;
+  /** It needs --from or --repo, which a Host passes to a start and never to a resume. */
+  startOnly?: true;
 }
 const HOST = { SWITCHBOARD_HOST: "studio" };
 const START = { ...HOST, SWITCHBOARD_SPAWN: "sp_1" };
@@ -326,6 +329,7 @@ const CASES: Record<number, Case[]> = {
       name: "its ID is its predecessor's",
       host: 81,
       own: 1,
+      startOnly: true,
       set: (m) => {
         m.worker.agents = [row(ID, ANOTHER)];
         m.args = ["--from", ID];
@@ -335,6 +339,7 @@ const CASES: Record<number, Case[]> = {
       name: "its ID is an Agent's that continues another",
       host: 81,
       own: 2,
+      startOnly: true,
       set: from(before, row(ID, ANOTHER, { continues: "shlok/claude/cccc" })),
     },
   ],
@@ -392,6 +397,7 @@ const CASES: Record<number, Case[]> = {
       name: "a clone of another repo",
       host: 84,
       own: 1,
+      startOnly: true,
       set: (m) => {
         m.cwd = m.clone("other", OTHER);
         m.args = ["--repo", REPO];
@@ -415,11 +421,12 @@ const CASES: Record<number, Case[]> = {
     { name: "401 at the registration", host: 85, own: 1, set: says("register", 401) },
   ],
   20: [
-    { name: "--from names no Agent", host: 86, own: 2, set: from() },
+    { name: "--from names no Agent", host: 86, own: 2, startOnly: true, set: from() },
     {
       name: "--from names several",
       host: 86,
       own: 2,
+      startOnly: true,
       set: (m) => {
         from(before, row("bob/claude/eeee", "eeee", { nickname: "twin" }))(m);
         m.worker.agents.push(row("bob/claude/ffff", "ffff", { nickname: "twin" }));
@@ -430,6 +437,7 @@ const CASES: Record<number, Case[]> = {
       name: "--from cannot be read",
       host: 86,
       own: 1,
+      startOnly: true,
       set: (m) => {
         from(before)(m);
         m.worker.instead = { list: 404 };
@@ -461,15 +469,22 @@ const CASES: Record<number, Case[]> = {
 };
 
 /** Runs each case on a machine of its own, a few at once, and compares every exit code. */
-async function check(cases: Case[], code: "host" | "own", env: Record<string, string>): Promise<void> {
+async function check(
+  cases: Case[],
+  code: "host" | "own",
+  env: Record<string, string>,
+  session: "--session-id" | "--resume" = "--session-id",
+): Promise<void> {
   const ended: Record<string, unknown> = {};
   const queue = [...cases];
   const work = async () => {
     for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
       const machine = await Machine.make();
       next.set?.(machine);
-      const exit = await machine.run(env);
-      ended[next.name] = { exit, claude: machine.starts().length };
+      const exit = await machine.run(env, session);
+      const starts = machine.starts();
+      for (const args of starts) expect(args[args.indexOf(session) + 1]).toBe(SESSION);
+      ended[next.name] = { exit, claude: starts.length };
     }
   };
   await Promise.all([work(), work(), work(), work()]);
@@ -499,7 +514,16 @@ describe("24. the wrapper of any other run keeps its exit codes", () => {
       "own",
       {},
     ));
-  it("in all these cases for a resume by the Host", () => check(all, "own", HOST));
+  // Not what a Host does: it tells a resume from a start by SWITCHBOARD_SPAWN only, so this
+  // shows that the name of the Host alone is not enough for the codes, also for a new session.
+  it("in all these cases for a new session that names its Host and no spawn", () => check(all, "own", HOST));
+  it("in all cases that a resume can meet, for a real --resume by the Host", () =>
+    check(
+      all.filter((c) => !c.startOnly),
+      "own",
+      HOST,
+      "--resume",
+    ));
 });
 
 describe("the real supervisor and wrapper together", () => {
