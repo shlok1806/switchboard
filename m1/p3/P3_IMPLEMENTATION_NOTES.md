@@ -3577,7 +3577,7 @@ A refusal counts only if the same connection was live from the question to the a
 
 **Known limits**
 - A view that still compares with `source.me` (`ArtifactsView.tsx`, "yours") knows only the short ID. Artifacts are closed on a linked Channel until their slice.
-- The Agent page offers "Share raw turns" also where the mode is unknown, as it did before. The Channel accepts it from the owner (channel.ts, operation agent.proxy-mode) and stores it, but a linked Channel refuses raw turns in every mode, so nothing raw is shared there. The page never learns the mode, so the entry never offers the way back, and the stored mode would count again after an unlink. Open question for Pranay in OVERSEER.md.
+- **Closed by OD-41** ("The Host's Agent IDs", below): the Agent page offered "Share raw turns" on a linked Channel too, where raw turns are refused in every mode. The entry is hidden there now. A choice made before stays stored, and counts again after an unlink.
 - The Hosts page still fails on a Host of a linked Channel, because the Channel leaves out its folders (B4a-5).
 - The head of the page of an Agent that has left the list is read once, when the page opens. Its History is read again, its head is not.
 - A changed login, or a Person the reader may see since, shows only with the next reading of the names: after a connection, or after something by a Person the page does not know.
@@ -3589,3 +3589,61 @@ A refusal counts only if the same connection was live from the question to the a
 **For build 4**
 - `rememberWorkspace(repo, workspaceId)` in `linked.ts` stores the ID for the link of OD-37. It expects the repo as the Channel's page has it: `channelKey`.
 - The gone page links to `/#/org`.
+
+### The Host's Agent IDs
+
+Plan: `m1/p3/HOST_IDS_PLAN.md` (OD-40 to OD-43). Part 1 is the CLI's Host, part 2 one menu entry of the Dashboard. No Worker code, route, frame or policy changed.
+
+**An Agent ID that is taken.** An Agent ID keeps 4 characters of the session ID, so a new one can be taken already. A Host's start then picks another:
+- The Host never picks the ID of an Agent it runs or has paused. Before, it did, and then lost control of that Agent.
+- When the Channel says that the ID is taken, the wrapper ends with 81, and the Host starts again under the same request. All its limits are checked again before each try.
+- Five picks in all, its own and the Channel's together, and one 90 s for all of them.
+
+**Why a start failed.** The wrapper tells the Host by its exit code (`cli/src/host/spawn-exit.ts`), and the Host sends one fixed sentence for it:
+
+| Code | Cause |
+|---|---|
+| 81 | The ID is taken: another is tried |
+| 82 | The Channel refused the join or the registration |
+| 83 | The Channel answered with 500 or above |
+| 84 | The folder could not be confirmed as a plain clone of the Channel's repo. A failing `git` counts too |
+| 85 | No sign-in, an unreadable one, or a 401 |
+| 86 | The Agent to continue from could not be read |
+| 87 | Claude ended before its SessionStart hook, whatever its own code |
+
+- Every other exit, a signal, a stop, or an exception on the Host gets one general sentence.
+- These sentences hold no exit code, name, path, ID or terminal text. A refusal by the Host's own limits still names the requester, the owner or the folder, as before. The Host's log has the exit code and the terminal's last line.
+- The codes exist only when `SWITCHBOARD_HOST` and `SWITCHBOARD_SPAWN` are both set. A person's own `switchboard run` and every resume keep their exit codes.
+- **409 does not mean "taken" by itself.** The Channel answers it also for a second librarian and for an unknown Host. So after a 409 the wrapper reads `/api/agents?include=gone` once. `include=gone` matters: an Agent that is gone keeps its ID, and the plain list leaves it out.
+
+**Why only a start gets `--repo`.** The wrapper used to take the repo from the folder, so a start in a clone of another repo asked that other repo's Channel. Now it compares the folder with the Host's repo and asks nobody. A resume does not get the flag: after `switchboard host install` for another repo, the Host still resumes the Agents of the earlier one, and each finds its Channel by its folder.
+
+**A failed resume** posts "its session did not resume; see the Host's log" and no longer the terminal's last line (OD-43). This covers only a resume that fails before the Agent is registered. Lines posted earlier stay.
+
+**The Dashboard** sets `proxyMode: false` in the capabilities of a linked Channel (`dashboard/src/data/http.ts`), and the menu already hides the entry then. The Channel still accepts the owner's request.
+
+**Exceptions to "a taken ID leads to a new one"**
+1. **The Channel cannot be reached while the Agent registers.** Claude then starts anyway. A clash that is found only later is not tried again: the Host ends the start after 90 s.
+2. **Five taken IDs in a row.** The start fails with "every Agent ID it picked was taken already (5 tries); ask again".
+
+**Known limits**
+- After a new sign-in to another Worker or as another Person, a Host that still runs keeps the old one, and its wrappers read the new one. A start then fails, and can say "the Channel refused it" although another Channel did. Restarting the Host helps.
+- A Host started by hand with `$SWITCHBOARD_REPO` set to another repo can now start Agents, because the flag comes first. Its resumes still follow the variable and fail. The LaunchAgent does not carry the variable: its environment is at `cli/src/host/commands.ts:199-204`, and `PASSED_ON` at `:125`.
+- A page that is open while its Channel is linked keeps the "Share raw turns" entry until it is loaded again.
+
+**Seen and not fixed**
+- **A resume that meets the trust dialog after the Agent is registered,** the ordinary case: the Host logs it, ends the wrapper and forgets the Agent. Nothing is posted, and the Agent is not paused any more.
+- **A resume whose Claude ends right after the Agent is registered,** for example because the saved session is missing: with an error code it counts as a crash, is resumed up to three times and is then forgotten. With code 0 it is forgotten at once. Nothing is posted. ADR 0028 promises "a visible failure and a still-Paused Agent" for a missing session, and the code does not keep that promise.
+- `switchboard run claude --from X` by a person can also meet a taken ID, and exits 2. Running it again helps.
+- **An exception while a crashed Agent is restarted can still end the supervisor:** `crashed()` calls `launch()` inside the exit's callback, and nothing catches it there.
+- An exception while a paused Agent is resumed is logged and not answered. The Agent stays paused.
+- An answer of the Host is lost while it has no connection. It is not sent again.
+- A request that arrives while the Host is closing still starts a wrapper, which the shutdown neither ends nor waits for. Found by reading; it was so before this slice.
+
+**Tests.** `cli/test/host-ids.test.ts` (14, the supervisor with a stand-in pty, socket and clock), `cli/test/host-ids-wrapper.test.ts` (13, the built CLI against a stand-in Channel, two with the real supervisor) and three cases in `dashboard/test/linked-channel.test.tsx`. No existing test changed. The cases with the exit codes of a person's run and of a resume also pass on the CLI from before this slice (`24-on-head.log`).
+
+**Mutations** (`~/code/m1-logs/host-ids/mutants.log`, one log each): 40 were run, each in a scratch copy of its own with the CLI built from the changed source: the 33 of the plan, one that reads the list without `include=gone`, and six more. All are caught by an assertion of the test that is named for them. In the first round one survived: the retry moved before the shutdown check. The stop check hid it, because a closing Host marks every wrapper as stopping. Test 7 now also covers a request that arrives while the Host closes, which nobody marks.
+
+**The forced clash against the real local Worker** (`forced-clash.log`, in a scratch copy, with the IDs given to the Host): a start whose first ID was a gone Agent's got another one and ran. A second start was given the running Agent's ID and then the gone one's, and ran under a third. The first Agent could still be stopped. A start with five taken IDs got its sentence.
+
+**Not shown:** that a clash of IDs caused the failed gate of build 3. `e2e.test.ts` is frozen, so no automatic test runs a clash against the real Worker. Hosts on linked Channels are B4a-5's.

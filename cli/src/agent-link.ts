@@ -29,8 +29,8 @@ import { type ChannelClient, ChannelError, LocalExhaustionError } from "./channe
 import { Backoff } from "./channel-net";
 import type { NextTurnItems } from "./next-turn";
 
-/** The most session IDs `registerPicked` tries before it gives up. */
-const MAX_PICKS = 5;
+/** The most session IDs `registerPicked`, or a Host's start, tries before it gives up. */
+export const MAX_PICKS = 5;
 
 /** A Channel that does not answer is tried again at most this many heartbeat intervals apart (ADR 0052). */
 const MAX_HEARTBEAT_BACKOFF = 10;

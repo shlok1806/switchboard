@@ -9,7 +9,12 @@
 // - A spawn that works needs no answer: the wrapper registers with the spawn itself
 //   once Claude Code's session has started (its SessionStart hook), and the Channel
 //   says so with `host.spawned`. One that cannot start (a folder Claude Code has not
-//   trusted, a wrapper that ends first) is answered with `host.spawn.failed`.
+//   trusted, a wrapper that ends first) is answered with `host.spawn.failed`. Everyone on
+//   the Channel can read the reason, so it is a fixed sentence (`spawn-exit.ts`), and what
+//   the terminal said stays in the Host's log. A resume that fails is answered the same way.
+// - An Agent ID keeps only 4 characters of its session ID, so a new one can be taken
+//   already, here or on the Channel. A start then tries another, up to `MAX_PICKS` in all
+//   and all within one `REGISTER_TIMEOUT_MS`. A resume keeps its session ID.
 // - A wrapper that ends without being asked to (a crash) is resumed, at most
 //   `MAX_RESUMES` times in `RESUME_WINDOW_MS`. A wrapper that ends with 0 was ended
 //   by its session, not a crash. When the supervisor starts, it resumes every Agent
@@ -35,6 +40,7 @@ import {
   LIVE_PONG,
   MAX_SPAWN_FAILURE_LENGTH,
 } from "../../../shared/src/index";
+import { MAX_PICKS } from "../agent-link";
 import { ChannelClient, targetOf } from "../channel-client";
 import { Backoff } from "../channel-net";
 import { closeSocket, dropSocket, openSocket, WebSocket as Socket, type WebSocket } from "../channel-socket";
@@ -54,6 +60,7 @@ import {
   writeAgents,
   writeSettings,
 } from "./files";
+import { RESUME_FAILED, SPAWN_EXIT, SPAWN_FAILED, spawnFailure } from "./spawn-exit";
 
 export const MAX_RESUMES = 3;
 export const RESUME_WINDOW_MS = 10 * 60_000;
@@ -88,6 +95,14 @@ export interface SupervisorOptions {
   cli: string;
   env: NodeJS.ProcessEnv;
   log: (line: string) => void;
+  /** Picks a new Agent's session ID. Tests give their own. */
+  newSessionId?: () => string;
+}
+
+/** What the tries of one start share: how many IDs it picked, and when its time is up. */
+interface Tries {
+  picks: number;
+  until: number;
 }
 
 /** One running wrapper. */
@@ -139,11 +154,21 @@ export function briefPrompt(by: string, host: string, brief: string, lead?: Agen
 /**
  * The arguments `switchboard run claude` gets for an Agent: a new session, or `--resume`.
  * `from` names the Agent a new session continues (ADR 0024); a resume has its brief already.
+ * A new session is told the Host's `repo`, so the wrapper refuses a clone of another one.
+ * A resume is not told: a Host installed again for another repo still resumes the Agents
+ * of the earlier one, and each finds its own Channel by its folder.
  */
-export function wrapperArgs(entry: HostedAgent, resume: boolean, prompt?: string, from?: AgentId): string[] {
+export function wrapperArgs(
+  entry: HostedAgent,
+  repo: string,
+  resume: boolean,
+  prompt?: string,
+  from?: AgentId,
+): string[] {
   return [
     "run",
     "claude",
+    ...(resume ? [] : ["--repo", repo]),
     ...(entry.nickname === undefined ? [] : ["--nickname", entry.nickname]),
     ...(from === undefined || resume ? [] : ["--from", from]),
     ...(entry.model === undefined ? [] : ["--model", entry.model]),
@@ -423,8 +448,14 @@ export class HostSupervisor {
     else this.resume(agent, by);
   }
 
-  /** Starts what spawn `frame` asks for, once this Host's own limits allow it, or answers why not. */
-  private spawn(frame: Record<string, unknown>): void {
+  /**
+   * Starts what spawn `frame` asks for, once this Host's own limits allow it, or answers
+   * why not. Called again, with the same `tries`, when the Channel says its ID is taken.
+   */
+  private spawn(
+    frame: Record<string, unknown>,
+    tries: Tries = { picks: 0, until: Date.now() + REGISTER_TIMEOUT_MS },
+  ): void {
     const checked = checkSpawn(frame, this.limits);
     if (!checked.ok) {
       if (checked.spawn === null) this.options.log(`ignored a spawn request: ${checked.reason}`);
@@ -438,9 +469,22 @@ export class HostSupervisor {
       this.fail(request.spawn, `this Host runs at most ${most} Agent${most === 1 ? "" : "s"} at once`);
       return;
     }
-    const sessionId = randomUUID();
+    let sessionId: string;
+    let agent: AgentId;
+    // `known` is enough to look at: launch() puts every Agent it runs there, and one leaves it only
+    // when no process runs under its ID.
+    do {
+      if (tries.picks >= MAX_PICKS) {
+        this.fail(request.spawn, `every Agent ID it picked was taken already (${MAX_PICKS} tries); ask again`);
+        return;
+      }
+      tries.picks += 1;
+      sessionId = (this.options.newSessionId ?? randomUUID)();
+      agent = agentIdFor(this.options.config.person, request.cli, sessionId);
+      if (this.known.has(agent)) this.options.log(`spawn ${request.spawn}: ${agent} is an Agent of this Host already`);
+    } while (this.known.has(agent));
     const entry: HostedAgent = {
-      agent: agentIdFor(this.options.config.person, request.cli, sessionId),
+      agent,
       sessionId,
       cwd: request.cwd,
       ...(request.nickname === undefined ? {} : { nickname: request.nickname }),
@@ -449,14 +493,22 @@ export class HostSupervisor {
       ...(request.librarian === true ? { librarian: true as const } : {}),
     };
     this.options.log(`spawn ${request.spawn} from ${request.lead ?? request.by}: ${entry.agent} in ${entry.cwd}`);
-    this.launch(entry, {
-      resume: false,
-      spawn: request.spawn,
-      ...(request.from === undefined ? {} : { from: request.from }),
-      ...(request.brief === undefined
-        ? {}
-        : { prompt: briefPrompt(request.by, this.hostId, request.brief, request.lead) }),
-    });
+    try {
+      this.launch(entry, {
+        resume: false,
+        spawn: request.spawn,
+        until: tries.until,
+        again: () => this.spawn(frame, tries),
+        ...(request.from === undefined ? {} : { from: request.from }),
+        ...(request.brief === undefined
+          ? {}
+          : { prompt: briefPrompt(request.by, this.hostId, request.brief, request.lead) }),
+      });
+    } catch (error) {
+      // A later try runs inside an exit's callback, where an exception would end the supervisor.
+      this.options.log(`could not start ${agent}: ${error instanceof Error ? error.message : "unknown error"}`);
+      this.fail(request.spawn, SPAWN_FAILED);
+    }
   }
 
   /** The Channel has spawn `message.spawn`'s answer: the session started. */
@@ -551,7 +603,16 @@ export class HostSupervisor {
 
   private launch(
     entry: HostedAgent,
-    how: { resume: boolean; spawn?: string; prompt?: string; from?: AgentId; resumedBy?: string },
+    how: {
+      resume: boolean;
+      spawn?: string;
+      prompt?: string;
+      from?: AgentId;
+      resumedBy?: string;
+      /** When a start's time is up, its earlier tries included, and how it tries another ID. */
+      until?: number;
+      again?: () => void;
+    },
   ): void {
     const { env, settings } = this.options;
     // A resume is checked again: the folder or the Host's own limits may have changed since.
@@ -566,7 +627,7 @@ export class HostSupervisor {
     log.append(`\n[host] ${new Date().toISOString()} ${how.resume ? "resuming" : "starting"} ${entry.agent}\n`);
     const term = pty.spawn(
       this.options.node,
-      [this.options.cli, ...wrapperArgs(entry, how.resume, how.prompt, how.from)],
+      [this.options.cli, ...wrapperArgs(entry, settings.repo, how.resume, how.prompt, how.from)],
       {
         name: "xterm-256color",
         cols: COLUMNS,
@@ -594,6 +655,7 @@ export class HostSupervisor {
     };
     this.running.set(entry.agent, running);
     this.remember(entry);
+    const time = how.until === undefined ? REGISTER_TIMEOUT_MS : how.until - Date.now();
     running.timer = setTimeout(() => {
       if (running.spawn === undefined && running.registered) return;
       if (running.spawn !== undefined) {
@@ -607,7 +669,7 @@ export class HostSupervisor {
       }
       running.stopping = true;
       this.signal(running, "SIGTERM");
-    }, REGISTER_TIMEOUT_MS);
+    }, time);
     running.timer.unref();
     if (how.spawn === undefined) {
       setTimeout(() => {
@@ -634,6 +696,7 @@ export class HostSupervisor {
       }
     });
     term.onExit(({ exitCode, signal }) => {
+      const ended = signal ? `signal ${signal}` : `${exitCode}`;
       clearTimeout(running.timer);
       if (this.running.get(entry.agent) === running) this.running.delete(entry.agent);
       log.append(`\n[host] ${new Date().toISOString()} exited ${exitCode}${signal ? ` signal ${signal}` : ""}\n`);
@@ -644,16 +707,24 @@ export class HostSupervisor {
         return;
       }
       if (running.resumedBy !== undefined && !running.registered && !running.stopRequested) {
-        // A resume that never reached the Channel: keep it paused, and say why.
-        const reason = `its session did not resume (exit ${exitCode}): ${lastLine(running.tail)}`;
+        // A resume that never reached the Channel: keep it paused, and say so. Why is in the Host's log only.
+        this.options.log(`${entry.agent} did not resume (${ended}): ${lastLine(running.tail)}`);
         this.remember({ ...entry, paused: true });
-        this.refuse("resume", entry.agent, running.resumedBy, reason);
+        this.refuse("resume", entry.agent, running.resumedBy, RESUME_FAILED);
         return;
       }
       const unanswered = running.spawn !== undefined;
       if (running.spawn !== undefined) {
-        this.options.log(`${entry.agent} exited before its session started: ${lastLine(running.tail)}`);
-        this.fail(running.spawn, `switchboard run exited (${exitCode}) before the session started; see the Host's log`);
+        this.options.log(`${entry.agent} exited (${ended}) before its session started: ${lastLine(running.tail)}`);
+        // Only a wrapper that ended by itself says why by its exit code.
+        const byItself = !running.stopping && !signal;
+        if (byItself && exitCode === SPAWN_EXIT.taken && how.again !== undefined) {
+          this.options.log(`${entry.agent} is taken already on the Channel; trying another ID`);
+          this.forget(entry.agent);
+          how.again();
+          return;
+        }
+        this.fail(running.spawn, byItself ? spawnFailure(exitCode) : SPAWN_FAILED);
       }
       // node-pty reports a kill -9 (say, the OOM killer) as exit code 0 with the signal.
       const clean = exitCode === 0 && !signal;
@@ -662,7 +733,7 @@ export class HostSupervisor {
         this.forget(entry.agent);
         return;
       }
-      this.crashed(entry, signal ? `signal ${signal}` : `${exitCode}`);
+      this.crashed(entry, ended);
     });
   }
 

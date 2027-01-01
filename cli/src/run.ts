@@ -66,10 +66,11 @@ import { type ChannelChoice, ChannelChoiceError, chooseChannel, describeChoice }
 import { ChannelClient, ChannelError, type ChannelMessage, targetOf } from "./channel-client";
 import { claudeConfigDir, projectDir, withSessionId } from "./claude-session";
 import type { CliAdapter, ProxyRoute, SessionPlan } from "./clis/adapter";
-import { configDir, readConfig } from "./config";
+import { type Config, configDir, readConfig } from "./config";
 import { DatasetTrigger } from "./dataset/command";
 import { HookCapture } from "./hooks/capture";
 import { readSettings } from "./host/files";
+import { ownExit, refusalExit, SPAWN_EXIT } from "./host/spawn-exit";
 import { DEFAULT_QUIET_MS, DEFAULT_WAIT_MS, InterruptTyper } from "./interrupts";
 import { streamPingMs } from "./keepalive";
 import { LibrarianWaker, librarianArgs, librarianSettings } from "./librarian";
@@ -215,10 +216,20 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
     return 2;
   }
   const env = process.env;
-  const config = await readConfig();
+  // A start by a Host ends with a code that says why it failed; every other run keeps its own.
+  const forHost = Boolean(env.SWITCHBOARD_HOST && env.SWITCHBOARD_SPAWN);
+  const failed = (code: number, own: number) => (forHost ? code : own);
+  let config: Config | null;
+  try {
+    config = await readConfig();
+  } catch (error) {
+    if (!forHost) throw error;
+    console.error(`switchboard: ${(error as Error).message}`);
+    return SPAWN_EXIT.signIn;
+  }
   if (!config) {
     console.error("Not logged in. Run: switchboard login --url <channel url>");
-    return 2;
+    return failed(SPAWN_EXIT.signIn, 2);
   }
 
   const logFile = join(configDir(), "wrapper.log");
@@ -307,7 +318,7 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
     } catch (error) {
       if (!(error instanceof GitError)) throw error;
       console.error(`switchboard: ${error.message}`);
-      return 1;
+      return failed(SPAWN_EXIT.folder, 1);
     }
   }
 
@@ -329,7 +340,7 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
       log(`the Channel for ${repo} refused ${config.person}: ${error.message}`);
       console.error(`switchboard: the Channel for ${repo} at ${config.url} refused ${config.person}: ${error.message}`);
       if (error.status === 401) console.error("switchboard: run `switchboard login` to sign in again.");
-      return 1;
+      return failed(refusalExit(error.status), 1);
     }
     log(`could not reach the Channel for ${repo}: ${error.message}`);
   }
@@ -344,13 +355,13 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
       const found = await predecessorOf(client, fromFlag);
       if (typeof found === "string") {
         console.error(`switchboard: ${found}`);
-        return 2;
+        return failed(SPAWN_EXIT.from, 2);
       }
       predecessor = found.summary;
       continuing = found.continuing;
     } catch (error) {
       console.error(`switchboard: could not read ${fromFlag} from the Channel: ${(error as Error).message}`);
-      return 1;
+      return failed(SPAWN_EXIT.from, 1);
     }
   }
   /**
@@ -372,7 +383,8 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
   const known = plan.kind === "known" && predecessor !== null ? continuation(plan.sessionId) : null;
   if (known !== null && typeof known === "object") {
     console.error(`switchboard: ${known.refused}`);
-    return 2;
+    // A Host's start has a new session, so the Agent that continues another already is another session's.
+    return failed(SPAWN_EXIT.taken, 2);
   }
   if (predecessor !== null) {
     log(`continues ${predecessor.agent.id}${known === "briefed" ? ", briefed already" : ""}`);
@@ -1145,9 +1157,10 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
       if (error instanceof ChannelError && error.status !== 0) {
         const refused = agentIdFor(config.person, adapter.cli, known.sessionId);
         console.error(`switchboard: the Channel refused ${refused}: ${error.message}`);
+        const taken = forHost && error.status === 409 && (await isListed(client, refused, log));
         sessionTools?.dispose();
         await stopHooks();
-        return 1;
+        return failed(taken ? SPAWN_EXIT.taken : refusalExit(error.status), 1);
       }
       console.error(dim(`switchboard: ${(error as Error).message}. Starting anyway; will keep trying.`));
     }
@@ -1292,7 +1305,25 @@ export async function runCli(adapter: CliAdapter, rawArgs: string[]): Promise<nu
   // A CLI with no SessionEnd hook (or none that ran) still has its session copied.
   if (!sawSessionEnd) await dataset.kick("end");
   log(`exited ${exitCode}`);
-  return refusedContinuation === undefined ? exitCode : 2;
+  const own = refusedContinuation === undefined ? exitCode : 2;
+  if (!forHost) return own;
+  // Read only here, past the drain above, so a SessionStart hook still on its way counts.
+  return sawSessionStart ? ownExit(own) : SPAWN_EXIT.claude;
+}
+
+/**
+ * Whether the Channel holds an Agent `id`, gone ones included, since those keep their IDs
+ * too. The Channel answers 409 for more than a taken ID, and the refusal's words may
+ * change, so a Host's start asks the list. One that cannot be read says no.
+ */
+async function isListed(client: ChannelClient, id: AgentId, log: (line: string) => void): Promise<boolean> {
+  try {
+    const { agents } = await client.request<AgentsResponse>("/api/agents?include=gone");
+    return agents.some((agent) => agent.id === id);
+  } catch (error) {
+    log(`could not read whether ${id} is taken: ${(error as Error).message}`);
+    return false;
+  }
 }
 
 /** Whether `url` names this machine: a Channel there is a local `wrangler dev`, not the shared Worker. */
