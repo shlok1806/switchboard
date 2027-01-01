@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | 4b, the Claims of agents that end normally. B4a-4a part 3 is complete |
-| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: its builder is at work from M1-P3-144 |
+| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: a second builder continues on the uncommitted channel.ts of the first |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-138. Slice 4b: M1-P3-144. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-145 |
+| Next commit number | M1-P3-146 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 4b: ~/code/m1-logs/ended-claims/, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
 | Waiting for Pranay | Question 17 (silent failed resumes), blocks nothing |
@@ -227,3 +227,7 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **Security review** of `00f80f6..HEAD` runs next, with a fresh reviewer.
 - **Security review: VERDICT GO** on `00f80f6..6e1ce11` (2027-01-02), three low findings, each confirmed by me in the code, none needed before the push. Left as limits in the notes ("Review, gate and close of build 4"), decided alone: no access, no secret and no scope is concerned. **Build 4 and with it B4a-4a part 3 are closed** with M1-P3-143.
 - **Next: slice 4b,** `m1/p3/ENDED_CLAIMS_PLAN.md`, from M1-P3-143, log folder `~/code/m1-logs/ended-claims/`. Question 17 is asked with its close.
+- **Slice 4b, first builder stopped as told** (2027-01-02), with only the product block built (`worker/src/channel.ts`, `agent.end`; I read it, it is section 3 of the plan). The overseer had asked, beyond the plan, for a live `task` frame with the Stale mark after an agent's end. It does not come: the end of the run is a policy change, whose push closes every socket with 4403 after 13 to 31 ms, before the pump's 250 ms flush (15 of 15 runs, `~/code/m1-logs/ended-claims/live-probe-real-time.log`). The page reconnects and reads agents and Tasks again after 2 to 7 s. Silence behaves the same today.
+- **Decided alone: the product stays as the plan has it.** The plan says "An open page is not told at once", and OD-27 (a) accepted this delay: "it can be up to about 10 seconds old. Every policy change reconnects everybody." Nobody sees more or less. The tests assert what really happens, and the wrong sentence about the Stale mark in the notes, "Build 2b", is corrected. Not a failed attempt: the demand was the overseer's, not the plan's.
+- **A second builder** continues from the tree as it is: the uncommitted `worker/src/channel.ts` is the first builder's.
+- **To tell Pranay with the close of 4b:** an open page shows the free Task after about 2 to 8 seconds, not at once. Taking it over works at once.
