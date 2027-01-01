@@ -3647,3 +3647,11 @@ Plan: `m1/p3/HOST_IDS_PLAN.md` (OD-40 to OD-43). Part 1 is the CLI's Host, part 
 **The forced clash against the real local Worker** (`forced-clash.log`, in a scratch copy, with the IDs given to the Host): a start whose first ID was a gone Agent's got another one and ran. A second start was given the running Agent's ID and then the gone one's, and ran under a third. The first Agent could still be stopped. A start with five taken IDs got its sentence.
 
 **Not shown:** that a clash of IDs caused the failed gate of build 3. `e2e.test.ts` is frozen, so no automatic test runs a clash against the real Worker. Hosts on linked Channels are B4a-5's.
+
+**Review, gate and close of build 3 and slice 3c,** together. Gate passed on `a50b1e0`: worker 3,014 passed and 2 skipped, CLI 744, Dashboard 351, 253 screenshots, D5 137 frozen files with 0 differences. Mutations: 116 of 116 for build 3, 40 of 40 for slice 3c. Independent security review of `32372f7..f9594fb`: **GO**, no bypass, no leak, no weakened test. Four low findings, all confirmed by reading, none fixed in this push:
+- **L1, older:** after access ends, the browser's `localStorage` still holds the last picked Agents (`switchboard.recentAgents`), the Canvas layout (`switchboard.canvas.<repo>`) and the seen interrupts (`switchboard.activity.seen:<channel>`). They hold Agent IDs, which contain a login that the reader saw while they had access. So the page drops everything it shows, but not everything the browser keeps.
+- **L2:** the case "are never asked for by the page of a linked Channel itself" would pass without this slice too. It guards against a later mistake only; the two cases beside it prove OD-41.
+- **L3:** the second half of test 24 runs a new session with `SWITCHBOARD_HOST` alone, not a real `--resume`. That a resume keeps its exit codes follows from `run.ts:220`, which reads only the two variables.
+- **L4, older:** a damaged sign-in file can put a few of its characters into the Host's log, because Node quotes the text near a JSON error. Nothing of it reaches the Channel.
+
+The page that a reader sees when access ends is its own page ("You no longer have access to this Channel, or your sign-in has ended"), the same after a removal and after an unlink. Somebody who never had access gets the sign-in screen instead.

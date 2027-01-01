@@ -9,14 +9,14 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Build 3 is committed (M1-P3-130), its gate failed once. Slice 3c (OD-40 to OD-43): built and committed (M1-P3-133, M1-P3-134). GATE PASSED on a50b1e0. Now one review from 32372f7 to HEAD, records, push. Then build 4 |
+| Step | Build 3 and slice 3c are closed and pushed (M1-P3-137): GATE PASSED on a50b1e0, VERDICT GO. Now build 4, the link, the dialog and the local demo |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
-| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-137 |
+| Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-137. Each build starts from the last commit of the one before |
+| Next commit number | M1-P3-138 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
-| Waiting for Pranay | Nothing |
+| Waiting for Pranay | Question 17 (silent failed resumes), blocks nothing |
 | Limit for this session | Pranay's goal of 2026-12-29 (OD-22, OD-25, OD-30): build and push Update visibility (done), slice 3b (done), B4a-4a part 3 and slice 4b, each with GATE PASSED, the D5 result and VERDICT: GO shown; or stop with a question; or 60 turns. Do not build part 4; planning it is allowed |
 
 Pranay approved the B4a-4a plan, `m1/p3/B4A4A_PLAN.md`, with its four parts. For each part that is still to
@@ -213,3 +213,7 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **Gate `b4a-4a-3b` runs next on the new code,** without `--cause`, because the code changed. If the group "switchboard host" fails again, it is attempt 2 of "CLI e2e, switchboard run exited (1)", and its sentence now names a group of causes.
 - **GATE PASSED on `a50b1e0`** (2027-01-02, `~/code/m1-logs/b4a-4a-3b/gate-0102-030437-a50b1e0-35667`): worker 3,014 passed and 2 skipped, CLI 744, Dashboard 351, 253 screenshots, D5 137 frozen files, 0 differ. The group "switchboard host" passed. That does not show what made it fail on `438e52b`: the cause stays unproven, attempts stay at 1.
 - **Security review** of `32372f7..HEAD` (build 3 and slice 3c together) runs next.
+- **Security review: VERDICT GO** on `32372f7..f9594fb` (2027-01-02), four low findings, each confirmed by me in the code, none needed before the push. Recorded in the notes ("Review, gate and close of build 3 and slice 3c"). **Build 3 and slice 3c are closed** with M1-P3-137 and pushed.
+- **Goes with build 4, as a commit of its own** (decided alone, no access or scope): L2, the test's name says that it is a guard; L3, one real `--resume` case in test 24; L4, a fixed sentence for an unreadable sign-in file, with a test. L1 (Agent IDs that stay in `localStorage` after access ends) is in the notes as a limit; clearing it needs no ruling and is small, so it goes there too: only the keys of that Channel, when `gone()` runs.
+- **Next: build 4,** the last of step 3B: the link on the Workspace page (OD-37), the dialog, and the local demo. It starts from M1-P3-137. Plan: `m1/p3/B4A4A_3B_PLAN.md`.
+- **To ask Pranay, blocks nothing (question 17):** whether the resumes that fail silently after the Agent is registered get a small slice of their own (trust dialog, missing session). ADR 0028 promises a visible failure and a still paused Agent. Recommendation: yes, after slice 4b.
