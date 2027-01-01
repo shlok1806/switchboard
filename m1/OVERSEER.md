@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | B4a-4a part 3, step 3B, live Updates. 3A and build 1 are closed and pushed |
-| Step | Build 3 is committed (M1-P3-130), its gate failed once. Slice 3c (OD-40 to OD-43): plan READY, one builder at work. Then the gate, one review from 32372f7 to HEAD, records, push. Then build 4 |
+| Step | Build 3 is committed (M1-P3-130), its gate failed once. Slice 3c (OD-40 to OD-43): built and committed (M1-P3-133, M1-P3-134). Now the gate b4a-4a-3b, one review from 32372f7 to HEAD, records, push. Then build 4 |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-133 |
+| Next commit number | M1-P3-136 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
 | Waiting for Pranay | Nothing |
@@ -206,3 +206,8 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **Given to the builder besides the plan** (the critic's points, decided alone, no access or scope): F1, the stand-in lists one holder of a taken ID as gone and returns it only for `include=gone`, with the mutation "read the list without `include=gone`" that must fail test 15, and the forced run on the real Worker clashes with a gone Agent. F3, the LaunchAgent's environment is at `cli/src/host/commands.ts:199-204` and `:125`.
 - **Also to tell Pranay with the close of 3c** (F2, F4): a clash found only after an unreachable registration is not retried; five taken IDs in a row end in a failure; an exception while restarting a crashed Agent can still end the whole Host. And **ask** then whether the silent failed resumes get a small slice of their own (ADR 0028 promises a visible failure).
 - **Builder of 3c** is at work from here; logs in `~/code/m1-logs/host-ids/`. It builds both parts; I commit them as two commits.
+- **Slice 3c is built** (2027-01-02): M1-P3-133 (the CLI's Host) and M1-P3-134 (the Dashboard entry), on `e0ab18b`. CLI 744 tests, Dashboard 351, lint, typecheck and build exit 0. 40 mutations, 40 caught; number 11 survived at first, test 7 was extended and it is caught now. I read every source diff and both new test files, and the logs of mutations 1, 11, 13, 15, 16, 30, 32 and 34: each named test fails by the broken behaviour. The forced clash on the real local Worker got a free ID, also for a gone Agent's ID (`forced-clash.log`).
+- **Decided alone:** two small things of the builder stay. The Host's log says "trying another ID" also before it gives up after five (log only). The shared scratchpad's folders `mut` and `head` were reused; nothing in them was needed.
+- **For the review:** have the reviewer read the end of `runCli`, where code 87 reads `sawSessionStart` after the drain. No test covers that order.
+- **Seen, not fixed, in the notes:** a start that arrives while the Host closes still starts a wrapper.
+- **Gate `b4a-4a-3b` runs next on the new code,** without `--cause`, because the code changed. If the group "switchboard host" fails again, it is attempt 2 of "CLI e2e, switchboard run exited (1)", and its sentence now names a group of causes.
