@@ -9,11 +9,11 @@ stands so that a new session can continue. Git and the logs win over this file w
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
 | Slice | 4b, the Claims of agents that end normally. B4a-4a part 3 is complete |
-| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: it is built and committed (M1-P3-146), its gate is next |
+| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: it is built and committed (M1-P3-146), GATE PASSED on 22201f8, its security review from adc4a08 is running |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-138. Slice 4b: M1-P3-144. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-148 |
+| Next commit number | M1-P3-149 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 4b: ~/code/m1-logs/ended-claims/, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
 | Waiting for Pranay | Question 17 (silent failed resumes), blocks nothing |
@@ -235,3 +235,5 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **Rulings for 4b:** OD-30 (Claims Stale at once), OD-34 ("may always end its own current run, and only that one, without the right to view agents"), OD-35, OD-36, OD-38, OD-27 (a) for the delay on an open page.
 - **To tell Pranay with the close of 4b, side effects of its builder:** its first commands used `npx`, so npm deleted older logs in `~/.npm/_logs` again; and it printed the first 12 characters of this session's Claude Code messaging token in its own tool output (by its report in no file it wrote, not searched for by the overseer). Future builder prompts must forbid `npx` against the real npm folders and listing environment variables.
 - **Next:** gate `ended-claims` on this commit, then a fresh security review of `adc4a08..HEAD`, records, push, question 17.
+- **GATE PASSED on `22201f8`** (2027-01-02, `~/code/m1-logs/ended-claims/gate-0102-053102-22201f8-256`): worker 3,050 passed and 2 skipped, CLI 747, Dashboard 357, 253 screenshots, D5 137 frozen files, 0 differ. A start just before it was refused because the builder still counted as working; no check ran, so it is no failed gate.
+- **Security review** of slice 4b, `adc4a08..HEAD`, runs next with a fresh reviewer.
