@@ -47,6 +47,23 @@ describe("managed shared projection preparation", () => {
       ).toBeNull();
     });
   }
+  // P1: an end marks the Claims of its agent (OD-30), and no shared reader of the history is told.
+  for (const type of ["claim.stale", "claim.recovered"] as const) {
+    it(`omits ${type}`, () => {
+      const agentId = "alice/codex/session" as const;
+      const event: ChannelEvent = {
+        id: "event",
+        seq: 1,
+        at: "now",
+        actor: { kind: "agent", agentId },
+        capture: null,
+        type,
+        task: 7,
+        payload: { holder: { kind: "agent", agentId } },
+      };
+      expect(safeSharedEvent(event)).toBeNull();
+    });
+  }
   it("omits directed Updates from the shared projection", () => {
     expect(
       safeSharedEvent({

@@ -286,7 +286,11 @@ export class ChannelClient {
     });
   }
 
-  /** The session ended; `detail` is the agent CLI's own reason, when its SessionEnd hook gave one. */
+  /**
+   * The session ended; `detail` is the agent CLI's own reason, when its SessionEnd hook gave one.
+   * On a linked Channel an Agent that ends itself is answered with `{ ok: true }` alone: the `agent` that
+   * `AgentResponse` promises is not there. The one caller reads no part of the answer.
+   */
   end(id: AgentId, timeoutMs: number, detail?: string): Promise<AgentResponse> {
     const body = JSON.stringify(detail === undefined ? {} : { detail });
     return this.request<AgentResponse>(`${agentPath(id)}/end`, { method: "POST", body }, timeoutMs);

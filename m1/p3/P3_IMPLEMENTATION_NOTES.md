@@ -3075,7 +3075,7 @@ A Takeover still stores the last Update in its Event, inside Switchboard. What a
 
 **Mutations** (`~/code/m1-logs/github-comment/mutants.log`, one log each). The ten of the plan, each alone in a scratch copy, between two runs of the unmutated copy that passed. Each fails the test the plan names, at the first run. The new tests were also run against the source before this slice: the six that compare the whole text on an unlinked Channel pass there too, so that text did not change.
 
-**Found on the way, not changed.** On a linked Channel, `POST /api/agents/:id/end` sets the agent to Gone directly (operation `agent.end` in `worker/src/channel.ts`) and does not tell the Claims. The agent's Claim does not turn Stale, so a Takeover answers 409 "which is not Gone". The check for silent agents skips agents that are Gone already, so it does not repair this. An agent found Gone by that check does get Stale Claims. This is older than the slice.
+**Found on the way, not changed then. Closed by slice 4b** ("Claims of an agent that ended", below). On a linked Channel, `POST /api/agents/:id/end` sets the agent to Gone directly (operation `agent.end` in `worker/src/channel.ts`) and does not tell the Claims. The agent's Claim does not turn Stale, so a Takeover answers 409 "which is not Gone". The check for silent agents skips agents that are Gone already, so it does not repair this. An agent found Gone by that check does get Stale Claims. This is older than the slice.
 
 ### GitHub status comment review
 
@@ -3507,7 +3507,7 @@ A linked Channel now also sends `task` frames: when a Task changes, everybody co
 **Changes that give no `task` frame** (every place that writes a Task was looked up)
 - **A deletion:** the card stays on an open page until its Tasks are read again. The plan says so, and unlinked Channels do the same.
 - **The clean-up at the start of a Channel** (`tasks.ts`, constructor) clears the Stale flag of Tasks that older code closed. It writes with SQL and broadcasts nothing. It finds something at most once.
-- **The end of a run in the ordinary way** does not make its Claims Stale at all yet (OD-30, the slice after this step).
+- **The end of a run in the ordinary way** did not make its Claims Stale at all in this build. Since slice 4b it does, and the streams close before a frame goes out ("Claims of an agent that ended", below).
 - **The status comment on GitHub** is not part of a Task.
 
 **Measured** on this Mac (M3), Channel and Organization in one process (`2b-measure-pump.log`, made with `2b-measure-pump.test.ts`). A local time proves nothing about production.
@@ -3533,7 +3533,7 @@ A linked Channel now also sends `task` frames: when a Task changes, everybody co
 
 **For later builds**
 - **3:** a page must read the Tasks after every connection, also because a deletion gives no frame and an eviction loses the marks.
-- **The slice for OD-30:** the write that makes a Claim Stale will be live without a change to the pump.
+- **The slice for OD-30 (corrected by slice 4b):** the write that makes a Claim Stale does mark the Task for the pump, but an open stream does not get it in the ordinary case. The end of a run is a policy change, and its push closes every stream of the Channel with 4403 before the pump's next flush, up to 250 ms later. The same holds after silence. Measured with real time, five rounds each, no frame came before the close in any of the 15: after an agent's own end the stream closed in 24 to 29 ms, after its owner's end in 18 to 45 ms, after silence in 13 to 20 ms (`~/code/m1-logs/ended-claims/live-real-time.log`, on this Mac; a local time proves nothing about production). The page learns of the mark by reading the Tasks again after it has reconnected (OD-27 (a)). Only if the delivery of the end to the Organization takes longer than the flush does the mark go out as a `task` frame.
 - **The slice that applies OD-18 to Tasks:** `task` in the pump's host is one value for all recipients. A login that only some may see needs a value for each recipient, and the reading that sockets share must then stop before the login.
 
 **Review, gate and close of build 2b.** Gate passed on `24a5861`: worker 3,014 passed and 2 skipped, CLI 717, Dashboard 265, 253 screenshots, D5 137 frozen files with 0 differences. Independent security review of `d9c1f95..8f0659d`: **GO**, no bypass, no leak, no weakened test. One low finding, about cost only:
@@ -3694,3 +3694,59 @@ Plan: `m1/p3/HOST_IDS_PLAN.md` (OD-40 to OD-43). Part 1 is the CLI's Host, part 
 - **L4, older:** a damaged sign-in file can put a few of its characters into the Host's log, because Node quotes the text near a JSON error. Nothing of it reaches the Channel. **Fixed:** `readConfig` gives one fixed sentence, for every run. The exit codes are the same (`cli/test/config.test.ts`).
 
 The page that a reader sees when access ends is its own page ("You no longer have access to this Channel, or your sign-in has ended"), the same after a removal and after an unlink. Somebody who never had access gets the sign-in screen instead.
+
+### Claims of an agent that ended, and an agent's own end
+
+Plan: `m1/p3/ENDED_CLAIMS_PLAN.md` (slice 4b; OD-30, OD-34 to OD-36, OD-38, OD-39). When an agent's run ends normally on a linked Channel, its Tasks are now Stale at once, so a contributor can take them over. An agent may end its own run without the right to view agents. Unlinked Channels never reach this code.
+
+**The change** is the `agent.end` block in `worker/src/channel.ts`, and nothing else in the product:
+1. `agent.view` is asked only when the owner ends the run. Nobody but the run itself skips it, and "itself" is compared by execution ID, not by principal.
+2. First in the commit, the run is read again. If it has ended, or another run has begun, the answer is 404 and nothing is written. Only an owner's late end needed this: it could have ended a new run of the same agent, or ended one run twice.
+3. After `session.end`, in the same transaction, `staleClaims.presenceChanged(agent, "gone")` marks each open Task and stores one `claim.stale` Event for it.
+4. An agent's own end is answered with exactly `{"ok":true}` and `no-store`, after the end was delivered. It names no agent, and it is the same with and without `agent.view`. Its credential is dead by then, so nothing could be checked with it again, and nothing accepts it. The owner's answer is unchanged.
+
+**A Task in review turns Stale too** when its agent ends, and moves from "In review" to "Stale" on the board, as on an unlinked Channel. Done Tasks, and Tasks of other agents and of Persons, stay as they are.
+
+**What an open page shows, and when.** From reading the code, not run in a browser: until it reads again, the page shows the Task as held, and the agent as it was. The end closes its stream (4403). It connects again after 0.25 to 1.25 s (`ended`, `dashboard/src/data/linked.ts`) and reads agents and Tasks 2 to 7 s after that (`LISTS_AFTER_MS`). So the Stale mark and the Take over button appear **about 2 to 8 seconds after the end**, later if that read is refused or fails. A page that is loaded after the end shows them at once. Without `task.read` a reader sees no Task at any time.
+
+**Denied cases.** `resource_denied` is a 404 with `{"ok":false,"reason":"resource_denied"}`. In none of them does a Task, an agent, a run or an Event of the Channel change.
+
+| Who | Tries | Answer |
+|---|---|---|
+| Nonmember, or member of another Workspace only | End, or Takeover | `resource_denied` |
+| Viewer | Takeover | `resource_denied` |
+| Contributor who does not own the agent | End it | `resource_denied` |
+| **Owner who is now only a viewer** | End their agent | `resource_denied`. They still read, and the run goes on |
+| Owner | A second end, an end meant for an earlier run, or an end while the agent's grant is revoked | `resource_denied` |
+| Agent | End another run, also one of its own principal | `resource_denied`, the same bytes as for an unknown agent |
+| Agent with the credential of an earlier run | End the current run | `resource_denied` |
+| Agent without `channel.update.write` | End its own run (OD-38) | `resource_denied`. Its Tasks turn Stale through silence |
+| Agent that has ended | Anything, also while the Organization has not been told yet | `resource_denied` |
+| Agent with `task.read` | Takeover | 403 `takeover_denied` |
+| Agent without `task.read` | Takeover | `resource_denied` |
+| Contributor | Takeover of a Claim that is not Stale | 409 with the holder |
+| Owner | Takeover to their agent that has ended | 409 |
+
+**When something changes or fails on the way**
+- Before the commit, a revocation or a new link gives 404, and nothing is written.
+- After the commit, an agent's own end is still `{"ok":true}`, because it did happen. An owner gets 404, as before.
+- If the end cannot be delivered to the Organization, both get 503. The agent is Gone, its Claims are Stale once, and the alarm delivers the end later. Repeating the request gives 404.
+
+**Who is told of the new Events.** `claim.stale` and `claim.recovered` are stored, and `/api/events` leaves both out for a linked reader. `/api/librarian` shows `claim-recovered` with the Task's number and the agent's ID after the agent has come back, as it already did after silence; that reader needs `task.read` and must be allowed to view the run. It never shows `claim-stale`. `append` also hands the Events to the Relay, whose `current()` is false on a linked Channel, so it does nothing with them.
+
+**Differences from the plan**
+- The plan was written before the live step and says that a linked Channel sends no `task` frame. Now it does. The product stayed as planned: the page learns of the end by reading again. What that means for a stream is under "For later builds" of build 2b.
+- Added beside the plan: O7, L1, L2, the owner who is now a viewer, and 13 mutations.
+
+**Tests.** New `worker/test/managed-ended-claims.test.ts` (34), and two cases in `managed-projections.test.ts` (P1). No existing test line changed. A real Organization and Channel with real permits and sockets; GitHub is replaced. The clock stands still, except in E15, which compares an Event's time with the start of a run. On the code from before this slice 25 of the 34 fail (`new-tests-on-head.log`); the other nine are about refusals and silence, which were right already.
+- **L1** is the ordinary order: both streams close with 4403, then the reader with `task.read` reads the Stale Task and the one without gets 404. **It does not assert that no `task` frame came before the close.** In the test the clock of the pump stands still, so that would prove nothing, and with a running clock it would be a race. The measurement above shows it for 15 rounds.
+- **L2** holds the delivery until the pump has flushed. That order is forced. It shows that the mark then reaches only the reader with `task.read`.
+
+**Mutations** (`~/code/m1-logs/ended-claims/mutants.log`, one log each): 32 were run, each alone in a scratch copy, between two runs of the unbroken copy that passed: the 18 of the plan (6 in two parts) and 13 more. All are caught by an assertion of the test that is named for them, at the first run.
+
+**Older gaps, recorded and not changed**
+- **An agent's token from before the link** is not deleted by a linked end; Gone through silence does delete it. It might work again after an unlink. Not followed to the end.
+- The heartbeat answers 404 to an agent without `agent.view` although it was accepted. `switchboard run` then never sends the end, so OD-34 works over the API and not yet through the wrapper. Part 4 fixes it (OD-39). `agent.model` and `agent.approval` have the same false 404.
+- An agent that comes back after a Takeover is not told that it lost the Task (B4a-4b).
+- The linked end does not set `gone_at`, close an open approval prompt or store a `presence` Event.
+- **B4a-5:** an end sent for a Paused agent would set it to Gone and mark its Claims. An unlinked Channel leaves it Paused. Pausing is closed on linked Channels today.

@@ -3008,12 +3008,19 @@ export class Channel extends DurableObject<Env> {
         verified.kind === "person" &&
         (await authorityRequest(() => org.registeredExecutionOwnedBy(assoc.executionId, verified.personId)));
       if (!isOwnExecution && !isOwnerPerson) return managedError(404, "resource_denied");
-      const endRead = await enforcement.check({ ...input, action: "agent.view", targetExecutionId: assoc.executionId });
-      if (!endRead.ok || !endRead.value.target) return managedError(404, "resource_denied");
-      const endIdentity = endRead.value.target;
+      // A run may end itself without the right to view agents (OD-34): its answer names no agent.
+      let endIdentity: Pick<SafeAgent, "principalId" | "executionId" | "ownerPersonId"> | undefined;
+      if (!isOwnExecution) {
+        const read = await enforcement.check({ ...input, action: "agent.view", targetExecutionId: assoc.executionId });
+        if (!read.ok || !read.value.target) return managedError(404, "resource_denied");
+        endIdentity = read.value.target;
+      }
       const prepared = await prepare();
       let endResult: RosterResult | undefined;
       prepared.commit(() => {
+        // The run may have ended, or a new one begun, while the checks above were waited for.
+        const now = this.managedAssociation(agentId);
+        if (now?.active !== 1 || now.executionId !== assoc.executionId) throw new ManagedReadFailure(404);
         this.ctx.storage.sql.exec(
           "UPDATE agents SET presence = 'gone', last_seen_at = ? WHERE id = ?",
           Date.now(),
@@ -3025,12 +3032,17 @@ export class Channel extends DurableObject<Env> {
           capture: null,
           payload: { reason: "exit", ...(typeof body.detail === "string" ? { detail: body.detail.slice(0, 40) } : {}) },
         });
+        // Its open Claims turn Stale with it (OD-30).
+        this.staleClaims.presenceChanged(agentId, "gone");
         const agent = this.agents.find(agentId);
         if (!agent) throw new ManagedReadFailure(404);
         endResult = { ok: true, agent };
       });
       if (!(await this.endManagedAssociation(agentId))) return managedError(503, "authority_unavailable");
       if (!endResult?.ok) return managedError(400, "resource_denied");
+      // The caller has just ended its own credential, so nothing can be checked with it again. It
+      // learns only that its own commit happened.
+      if (isOwnExecution) return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
       return releaseRoster(endResult, endIdentity);
     }
     if (input.resource.operation === "agent.proxy-mode") {
