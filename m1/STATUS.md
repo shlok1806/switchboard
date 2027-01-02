@@ -30,13 +30,13 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
   - B4a-4a part 3, step 3B, build 2b of 5 done (M1-P3-126): changed Tasks are sent live too. Notes: "Build 2b".
   - B4a-4a part 3, step 3B, build 3 of 5 done (M1-P3-130): the Dashboard follows a linked Channel live and names Persons by the rule of the Workspace page. Notes: "Build 3". With it went slice 3c (M1-P3-133, M1-P3-134), which came from its failed first gate: a start on a Host finds a free Agent ID or says why it failed, a failed resume posts no terminal text, and the raw turns entry is hidden on linked Channels. Notes: "The Host's Agent IDs".
   - B4a-4a part 3, step 3B, build 4, the last of 5, done (M1-P3-140): on the Workspace page the Channel's name is a link for who may read the Channel, the dialog before an agent is revoked says what becomes of its Updates, and `npm run linked-demo` in `worker/` shows live updates on a Mac. **B4a-4a part 3 is complete.** Notes: "Build 4".
-  - Slice 4b, B4a-4a part 4, to B4a-6: not started (below).
+  - Slice 4b done (M1-P3-146): the Claims of an agent that ends normally turn Stale at once, and an agent may end its own run without the right to view agents. Notes: "Claims of an agent that ended, and an agent's own end".
+  - B4a-4a part 4, to B4a-6: not started (below).
 - **P4 (Dashboard management UI): done**, merged into bulletin. Merged into P3, where review found one bypass, fixed in M1-P3-77. Notes: "P4 merge and its review".
 - **P5:** not started.
 
-## Next slice: 4b, the Claims of agents that end normally
-- **Slice 4b** (OD-30, OD-34 to OD-36, OD-38). Plan, approved: `m1/p3/ENDED_CLAIMS_PLAN.md`. It may be built and pushed (OD-30).
-- **Then part 4,** CLI streaming. It may be planned, not built, without a new word from Pranay (OD-22).
+## Next slice: B4a-4a part 4, CLI streaming
+- **It may be planned, not built, without a new word from Pranay** (OD-22). From "Part 4" of `m1/p3/B4A4A_PLAN.md`. OD-39 is a condition for closing it.
 - Every W01–W09 frame but `hook` and `proxy` stays closed until its slice below. The sender is the socket's verified
   subject (`managedSubject`), never a name in the frame.
 - Owner decisions from B4a-2 that still hold (`m1/p3/B4A2_PLAN.md`): no credentials in the URL, no caller-asserted Person, and no merge into bulletin or deploy until all of P3 is complete and Pranay approves.
@@ -82,7 +82,7 @@ Nothing of ours goes to `main`, and `main` is pulled in only when Pranay asks.
 14. **Closed (OD-29 to OD-39):** the lag of live Tasks, the Claims of agents that end normally, old quotes in GitHub's edit
     history, the sending limits of live updates, the link to a Channel on the Workspace page, and what part 4 must fix first.
 
-OD-1 to OD-43 are the decisions of Pranay from 2026-12-29 to 2027-01-02, in full in DECISIONS.md. One question waits and blocks nothing: number 17 in OVERSEER.md.
+OD-1 to OD-43 are the decisions of Pranay from 2026-12-29 to 2027-01-02, in full in DECISIONS.md. Questions 17 to 19 wait in OVERSEER.md.
 
 ## Rules and tools
 - `claude --agent overseer` runs the remaining slices. `m1/OVERSEER.md` is its queue and restart point.

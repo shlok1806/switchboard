@@ -8,15 +8,15 @@ stands so that a new session can continue. Git and the logs win over this file w
 | | |
 |---|---|
 | Branch | `bot/m1-p3-b4a` |
-| Slice | 4b, the Claims of agents that end normally. B4a-4a part 3 is complete |
-| Step | Build 4 is closed with M1-P3-143: GATE PASSED on 4955983, VERDICT GO. Slice 4b is next: it is built and committed (M1-P3-146), GATE PASSED on 22201f8, its security review from adc4a08 is running |
+| Slice | None is being built. Everything that Pranay allowed to build is done and closed |
+| Step | Slice 4b is closed with M1-P3-149: GATE PASSED on 22201f8, VERDICT GO. Questions 17 to 19 wait. Part 4 may be planned, not built |
 | Last critic verdict | `B4A4A_3B_PLAN.md` eighth version READY; `ENDED_CLAIMS_PLAN.md` second version READY; HOST_IDS_PLAN.md third version READY |
 | Plans that may not change | `B4A4A_3B_PLAN.md` and `ENDED_CLAIMS_PLAN.md`, and HOST_IDS_PLAN.md: the builder hook checks that they are the version the critic read |
 | Builds start from | Build 1: M1-P3-118. Build 2a: M1-P3-122. Build 2b: M1-P3-125. Build 3: M1-P3-129. Slice 3c: M1-P3-132. Build 4: M1-P3-138. Slice 4b: M1-P3-144. Each build starts from the last commit of the one before |
-| Next commit number | M1-P3-149 |
+| Next commit number | M1-P3-150 |
 | Log folder | `~/code/m1-logs/b4a-4a-3b/`, slice 4b: ~/code/m1-logs/ended-claims/, slice 3c: ~/code/m1-logs/host-ids/ |
 | Attempts | One failed gate, named "CLI e2e, switchboard run exited (1)" (438e52b) |
-| Waiting for Pranay | Question 17 (silent failed resumes), blocks nothing |
+| Waiting for Pranay | Questions 17, 18 and 19, at the end of this file |
 | Limit for this session | Pranay's goal of 2026-12-29 (OD-22, OD-25, OD-30): build and push Update visibility (done), slice 3b (done), B4a-4a part 3 and slice 4b, each with GATE PASSED, the D5 result and VERDICT: GO shown; or stop with a question; or 60 turns. Do not build part 4; planning it is allowed |
 
 Pranay approved the B4a-4a plan, `m1/p3/B4A4A_PLAN.md`, with its four parts. For each part that is still to
@@ -35,7 +35,7 @@ In this order. A slice starts when the one before it is pushed; planning ahead i
 | 3b | The GitHub comment without Update text | OD-24, OD-25 | **Done**, M1-P3-105 to 107 |
 | 4, 3A | B4a-4a part 3, the history page | Its 404 and 503 on busy Channels (OD-23) | **Done**, M1-P3-108 to 118 |
 | 4, 3B | B4a-4a part 3, live Updates | Live Events, backlog, Tasks, the Dashboard with names, the link, the demo (OD-18, OD-26, OD-27, OD-29, OD-33, OD-37): `m1/p3/B4A4A_3B_PLAN.md` | **Done**, M1-P3-119 to 143, with slice 3c |
-| 4b | The Claims of an agent that ends normally | OD-30, OD-34 to OD-36, OD-38: `m1/p3/ENDED_CLAIMS_PLAN.md` | **Now.** Plan approved. After 3B, before part 4. May be built and pushed (OD-30) |
+| 4b | The Claims of an agent that ends normally | OD-30, OD-34 to OD-36, OD-38: `m1/p3/ENDED_CLAIMS_PLAN.md` | **Done**, M1-P3-144 to 149 |
 | 5 | B4a-4a part 4 | `B4A4A_PLAN.md`, "Part 4": CLI streaming. Notes for it: "B4a-4a part 2" in the implementation notes. **OD-39 is a condition for closing it** | May be planned, not built (OD-22) |
 | 5b | Ended agents' memory notes | OD-15: they stay readable, under the same rules as Updates; notes stored before the slice stay as they are | |
 | 5c | Logins on Tasks | OD-26: OD-18's rule for names applies to claimed Tasks too | |
@@ -237,3 +237,8 @@ Older ones are in this file's versions of M1-P3-98, M1-P3-103 and M1-P3-117.
 - **Next:** gate `ended-claims` on this commit, then a fresh security review of `adc4a08..HEAD`, records, push, question 17.
 - **GATE PASSED on `22201f8`** (2027-01-02, `~/code/m1-logs/ended-claims/gate-0102-053102-22201f8-256`): worker 3,050 passed and 2 skipped, CLI 747, Dashboard 357, 253 screenshots, D5 137 frozen files, 0 differ. A start just before it was refused because the builder still counted as working; no check ran, so it is no failed gate.
 - **Security review** of slice 4b, `adc4a08..HEAD`, runs next with a fresh reviewer.
+- **Security review of slice 4b: VERDICT GO** on `adc4a08..2003113` (2027-01-02), one low finding, older than the slice, confirmed by me in `tasks.ts` and `stale-claims.ts`: a Task reopened after its agent ended stays held and never turns Stale. Recorded in the notes, "Older gaps". **Slice 4b is closed** with M1-P3-149.
+- **QUESTION 17 for Pranay** (found with slice 3c): some resumes on a Host fail silently after the agent is registered, for example when Claude waits at its trust question or the saved session is missing. ADR 0028 promises a visible failure and a still paused Agent. (a) A small slice of its own, planned and built before part 4. Recommended. (b) Leave it, as a limit in the notes.
+- **QUESTION 18 for Pranay** (review of 4b): the reopened Task above, on linked and unlinked Channels. (a) Fix it in a small slice: a reopened Task whose agent is Gone is Stale, so a contributor can take it over. Recommended. (b) Leave it: only the agent's own Person, or the agent after coming back, can free it. It changes who can take a Task over, so it needs a ruling.
+- **QUESTION 19 for Pranay:** may part 4, CLI streaming, be built after its plan is approved? OD-22 allows planning only.
+- **What waits:** building 17, 18 and part 4. **What does not:** planning part 4.
